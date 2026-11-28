@@ -33,3 +33,6 @@ build/
 # IDE
 .vscode/
 .idea/
+
+# Nginx runtime log files
+infra/nginx/logs/*.log

@@ -1,0 +1,109 @@
+name: cloudshield
+
+services:
+  # ------------------------------------------------------------------ #
+  # Demo website — two replicas behind Nginx
+  # ------------------------------------------------------------------ #
+  app1:
+    build: ./testbed/site
+    image: cloudshield/demo-site:latest
+    container_name: app1
+    environment:
+      CONTAINER_NAME: app1
+      SEARCH_WORK_MS: "30"
+    cpus: 0.5
+    mem_limit: 256m
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  app2:
+    build: ./testbed/site
+    image: cloudshield/demo-site:latest
+    container_name: app2
+    environment:
+      CONTAINER_NAME: app2
+      SEARCH_WORK_MS: "30"
+    cpus: 0.5
+    mem_limit: 256m
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ #
+  # Nginx reverse proxy — the entry point for all demo traffic
+  # ------------------------------------------------------------------ #
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: nginx
+    ports:
+      - "8080:80"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/dynamic:/etc/nginx/dynamic:ro
+      - ./infra/nginx/logs:/var/log/nginx
+    depends_on:
+      - app1
+      - app2
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ #
+  # CLOUDSHIELD security-controller backend
+  # (pipeline disabled until the orchestrator is wired — Prompt 3)
+  # ------------------------------------------------------------------ #
+  backend:
+    build: ./backend
+    container_name: backend
+    ports:
+      - "8000:8000"
+    volumes:
+      # Read the Nginx access log (mounted read-only from the shared host dir)
+      - ./infra/nginx/logs:/var/log/nginx:ro
+      # Write Nginx rule files (blocklist.conf, rate_limits.conf) read-write
+      - ./infra/nginx/dynamic:/etc/nginx/dynamic
+      # SQLite database
+      - ./backend/data:/app/data
+      # Docker socket for future replica restart actions (Prompt 3)
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      PIPELINE_ENABLED: "false"
+      WINDOW_SECONDS: "10"
+      NGINX_ACCESS_LOG_PATH: /var/log/nginx/access.log
+      NGINX_BLOCKLIST_PATH: /etc/nginx/dynamic/blocklist.conf
+      REPLICA_URLS: http://app1:8000,http://app2:8000
+      HEALTH_CHECK_INTERVAL_S: "10"
+      MITIGATION_DEFAULT_TTL_S: "300"
+      RISK_MEDIUM_MIN: "30"
+      RISK_HIGH_MIN: "60"
+      RISK_CRITICAL_MIN: "85"
+      DATABASE_URL: sqlite:///./data/app.db
+      LOG_LEVEL: INFO
+    depends_on:
+      - app1
+      - app2
+      - nginx
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
