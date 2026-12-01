@@ -96,7 +96,7 @@ def search(q: str = Query(default="")) -> dict:
     return {"query": q, "results": results, "served_by": CONTAINER_NAME}
 
 
-@app.get("/health", summary="Replica health endpoint")
+@app.get("/health", response_model=None, summary="Replica health endpoint")
 def health() -> JSONResponse | dict:
     """Return 503 after ``POST /admin/health/fail`` until ``/admin/health/recover``."""
     if _health_failed:
