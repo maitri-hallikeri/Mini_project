@@ -88,8 +88,11 @@ services:
       WINDOW_SECONDS: "10"
       NGINX_ACCESS_LOG_PATH: /var/log/nginx/access.log
       NGINX_BLOCKLIST_PATH: /etc/nginx/dynamic/blocklist.conf
+      NGINX_RATE_LIMITS_PATH: /etc/nginx/dynamic/rate_limits.conf
+      NGINX_UPSTREAM_PATH: /etc/nginx/dynamic/upstream.conf
       REPLICA_URLS: http://app1:8000,http://app2:8000
       HEALTH_CHECK_INTERVAL_S: "10"
+      FAILURE_THRESHOLD: "3"
       MITIGATION_DEFAULT_TTL_S: "300"
       RISK_MEDIUM_MIN: "30"
       RISK_HIGH_MIN: "60"

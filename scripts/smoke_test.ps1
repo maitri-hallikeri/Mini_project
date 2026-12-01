@@ -13,6 +13,9 @@
       5. Adding a "deny" line to blocklist.conf and reloading Nginx
          produces 403; removing it restores 200.
       6. Stopping app1 still lets requests succeed (failover to app2).
+      7. The entire access.log (including upstream-failover retry lines)
+         still parses after the failover — this requires the
+         $upstream_addr_first map in infra/nginx/nginx.conf.
 
     Safety: this script only ever talks to localhost / 127.0.0.1 / the
     compose Nginx host.  It never generates traffic to any other target.
@@ -286,6 +289,46 @@ print(f"all {len(lines)} lines parsed: OK")
     docker compose start app1
     if ($LASTEXITCODE -ne 0) { throw "docker compose start app1 failed" }
     Start-Sleep -Seconds 5
+
+    # ----------------------------------------------------------------- #
+    # 7. Re-parse the ENTIRE access log (including failover lines).
+    #    This only passes because nginx.conf maps $upstream_addr to its
+    #    first address: retry lines would otherwise hold
+    #    "app1:8000, app2:8000" (comma + space) and be dropped by the parser.
+    # ----------------------------------------------------------------- #
+    Write-Host ""
+    Write-Host "7. Re-parse entire access.log (failover lines included) ..." -ForegroundColor Yellow
+
+    # Generate a few more requests so post-restart traffic is logged too
+    1..5 | ForEach-Object { Get-HttpStatusCode -Uri "$nginxUrl/api/items" | Out-Null }
+    Start-Sleep -Seconds 3
+
+    $logCheck2 = @'
+import sys
+from pathlib import Path
+
+log_path = Path(sys.argv[1])
+sys.path.insert(0, sys.argv[2])
+
+from app.modules.traffic_analysis.parser import NginxLogParser
+
+lines = [l for l in log_path.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
+assert lines, "access.log contains no lines"
+
+parser = NginxLogParser()
+bad = [l for l in lines if parser.parse_line(l) is None]
+
+if bad:
+    print(f"UNPARSEABLE ({len(bad)} of {len(lines)}):")
+    for l in bad[:5]:
+        print("  " + l)
+    sys.exit(1)
+
+failover = [l for l in lines if " 0.000 " not in l and "app1:8000" in l]
+print(f"all {len(lines)} lines parsed (incl. {len(failover)} app1-upstream lines): OK")
+'@
+    $logOutput2 = & $venvPython -c $logCheck2 $accessLog (Join-Path $repoRoot 'backend') 2>&1
+    Assert ($LASTEXITCODE -eq 0) "every access.log line still parses after failover (output: $logOutput2)"
 
     # ----------------------------------------------------------------- #
     # Summary

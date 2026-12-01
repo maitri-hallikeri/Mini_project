@@ -16,7 +16,9 @@ directive in infra/nginx/nginx.conf (the ``cloudshield_combined`` format):
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -125,3 +127,90 @@ class TestLogFormatContract:
         rec = parser.parse_line(line)
         assert rec is not None
         assert rec.user_agent is None, "'-' user-agent should map to None"
+
+
+# ---------------------------------------------------------------------------
+# Upstream failover (retry) lines and the nginx.conf map that fixes them
+# ---------------------------------------------------------------------------
+
+# A real failover line as Nginx writes it WITHOUT the map: $upstream_addr
+# holds BOTH addresses separated by ", " because the request was retried
+# from app1 to app2 after a connection failure.
+RAW_RETRY_LINE = (
+    '10.0.0.7 - - [23/Jan/2026:10:00:02 +0000] '
+    '"GET /api/items HTTP/1.1" 200 512 '
+    '"-" "smoke/1.0" '
+    '0.087 172.18.0.3:8000, 172.18.0.4:8000'
+)
+
+# The SAME failover event as logged WITH the map in infra/nginx/nginx.conf:
+# only the FIRST upstream address appears in the upstream position.
+MAPPED_RETRY_LINE = (
+    '10.0.0.7 - - [23/Jan/2026:10:00:02 +0000] '
+    '"GET /api/items HTTP/1.1" 200 512 '
+    '"-" "smoke/1.0" '
+    '0.087 172.18.0.3:8000'
+)
+
+NGINX_CONF_PATH = (
+    Path(__file__).resolve().parents[2] / "infra" / "nginx" / "nginx.conf"
+)
+
+
+class TestUpstreamFailoverLines:
+    """The comma-list upstream problem and the nginx.conf map that solves it."""
+
+    def test_raw_retry_line_is_dropped_by_parser(self, parser: NginxLogParser) -> None:
+        """
+        Document the risk: a raw $upstream_addr comma-list ("a, b") breaks the
+        parser's single-token regex, so the whole line is silently dropped.
+
+        This is WHY infra/nginx/nginx.conf must map $upstream_addr to its
+        first address before logging.
+        """
+        assert parser.parse_line(RAW_RETRY_LINE) is None
+
+    def test_mapped_retry_line_parses(self, parser: NginxLogParser) -> None:
+        """
+        With the map, the same failover event is logged with only the first
+        upstream address, and the line parses correctly.
+        """
+        rec = parser.parse_line(MAPPED_RETRY_LINE)
+        assert rec is not None, (
+            "mapped retry line must parse — check the map in infra/nginx/nginx.conf"
+        )
+        assert rec.remote_addr == "10.0.0.7"
+        assert rec.status == 200
+        assert rec.path == "/api/items"
+        assert rec.upstream == "172.18.0.3:8000"  # first address only
+        assert pytest.approx(rec.request_time_ms, abs=0.01) == 87.0
+
+    def test_nginx_conf_defines_the_map(self) -> None:
+        """The http block must contain the map that keeps the first address."""
+        conf = NGINX_CONF_PATH.read_text(encoding="utf-8")
+        assert "map $upstream_addr $upstream_addr_first" in conf, (
+            "infra/nginx/nginx.conf must define: "
+            "map $upstream_addr $upstream_addr_first { ... }"
+        )
+        assert "default                 -;" in conf, (
+            "the map must default to '-' when no upstream was contacted"
+        )
+
+    def test_nginx_conf_log_format_uses_mapped_variable(self) -> None:
+        """
+        The cloudshield_combined log_format must reference the MAPPED
+        variable ($upstream_addr_first), never the raw $upstream_addr.
+        """
+        conf = NGINX_CONF_PATH.read_text(encoding="utf-8")
+
+        # Isolate the log_format directive (from "log_format" to the ";").
+        match = re.search(r"log_format\s+cloudshield_combined(.*?);", conf, re.DOTALL)
+        assert match is not None, "cloudshield_combined log_format not found in nginx.conf"
+        format_body = match.group(1)
+
+        assert "$upstream_addr_first" in format_body, (
+            "log_format must use $upstream_addr_first (the mapped variable)"
+        )
+        assert "$upstream_addr" not in format_body.replace("$upstream_addr_first", ""), (
+            "log_format must not reference the raw $upstream_addr variable"
+        )

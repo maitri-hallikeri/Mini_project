@@ -59,15 +59,31 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ #
     # Nginx integration
     # ------------------------------------------------------------------ #
+    # Paths inside the CONTAINER (see root docker-compose.yml volume mounts):
+    #   /var/log/nginx        — mounted read-only from ./infra/nginx/logs
+    #   /etc/nginx/dynamic    — mounted read-write from ./infra/nginx/dynamic
+    #
+    # The NginxRuleWriter derives the rate-limit file path from the blocklist
+    # directory (os.path.join(dirname(blocklist), "rate_limits.conf")), so
+    # NGINX_RATE_LIMITS_PATH must stay in the same directory as the blocklist.
+    # The DefaultRecoveryManager rewrites the upstream file at
+    # NGINX_UPSTREAM_PATH when a replica is removed from or restored to the
+    # routing pool.
     NGINX_ACCESS_LOG_PATH: str = "/var/log/nginx/access.log"
-    NGINX_BLOCKLIST_PATH: str = "/etc/nginx/conf.d/blocklist.conf"
+    NGINX_BLOCKLIST_PATH: str = "/etc/nginx/dynamic/blocklist.conf"
+    NGINX_RATE_LIMITS_PATH: str = "/etc/nginx/dynamic/rate_limits.conf"
+    NGINX_UPSTREAM_PATH: str = "/etc/nginx/dynamic/upstream.conf"
 
     # ------------------------------------------------------------------ #
     # Replica health
     # ------------------------------------------------------------------ #
     # Comma-separated list; parsed into a Python list by the validator below.
-    REPLICA_URLS: str = "http://app1:8080,http://app2:8080"
+    # The demo site (testbed/site) listens on port 8000 inside its container.
+    REPLICA_URLS: str = "http://app1:8000,http://app2:8000"
     HEALTH_CHECK_INTERVAL_S: int = Field(default=10, ge=1)
+    # Consecutive failed health checks before DefaultRecoveryManager
+    # attempts a restart (then removes the replica from routing).
+    FAILURE_THRESHOLD: int = Field(default=3, ge=1)
 
     # ------------------------------------------------------------------ #
     # Mitigation
