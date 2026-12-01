@@ -3,16 +3,19 @@ Risk assessment router.
 
 Owner: Member 3 (backend core).
 
-GET /api/v1/risk/current  — returns null when no assessment exists yet.
-GET /api/v1/risk/history  — returns empty list until pipeline is wired.
+GET /api/v1/risk/current  — most recent assessment (null before the first one).
+GET /api/v1/risk/history — stored assessments, newest first.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db_session
+from app.repositories.risk import RiskRepository
 from app.schemas.detection import RiskAssessment
 
 router = APIRouter()
@@ -30,12 +33,11 @@ router = APIRouter()
 def get_current_risk(
     db: Session = Depends(get_db_session),
 ) -> RiskAssessment | None:
-    """
-    Return the most recent risk assessment, or null.
-
-    TODO(member3): call RiskRepository(db).latest() once implemented.
-    """
-    return None
+    """Return the most recent risk assessment, or null."""
+    row = RiskRepository(db).latest()
+    if row is None:
+        return None
+    return row.to_schema()
 
 
 @router.get(
@@ -45,11 +47,10 @@ def get_current_risk(
     description="Returns all stored risk assessments ordered by window start, newest first.",
 )
 def list_risk_history(
+    limit: int = Query(default=100, ge=1, le=1000, description="Maximum number of assessments."),
+    since: datetime | None = Query(default=None, description="Only assessments after this UTC time."),
     db: Session = Depends(get_db_session),
 ) -> list[RiskAssessment]:
-    """
-    Return historical risk assessments.
-
-    TODO(member3): call RiskRepository(db).list() once implemented.
-    """
-    return []
+    """Return historical risk assessments, newest first."""
+    rows = RiskRepository(db).list(limit=limit, since=since)
+    return [row.to_schema() for row in rows]

@@ -84,7 +84,7 @@ services:
       # Docker socket for future replica restart actions (Prompt 3)
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      PIPELINE_ENABLED: "false"
+      PIPELINE_ENABLED: "true"
       WINDOW_SECONDS: "10"
       NGINX_ACCESS_LOG_PATH: /var/log/nginx/access.log
       NGINX_BLOCKLIST_PATH: /etc/nginx/dynamic/blocklist.conf

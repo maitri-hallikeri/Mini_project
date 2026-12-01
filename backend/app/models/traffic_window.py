@@ -12,6 +12,7 @@ from sqlalchemy import DateTime, Float, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
+from app.schemas.traffic import WindowFeatures
 
 
 class TrafficWindow(Base, TimestampMixin):
@@ -57,6 +58,32 @@ class TrafficWindow(Base, TimestampMixin):
 
     # Burst pattern
     burstiness: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    def to_features(self) -> WindowFeatures:
+        """Convert the ORM row back into the shared ``WindowFeatures`` schema.
+
+        SQLite returns naive datetimes; the schema's ``UTCDatetime`` validator
+        re-attaches UTC, so round-tripping is lossless for this project.
+        """
+        return WindowFeatures(
+            window_start=self.window_start,
+            window_end=self.window_end,
+            duration_s=self.duration_s,
+            total_requests=self.total_requests,
+            requests_per_sec=self.requests_per_sec,
+            unique_ips=self.unique_ips,
+            top_ip=self.top_ip,
+            top_ip_share=self.top_ip_share,
+            max_requests_per_ip=self.max_requests_per_ip,
+            mean_requests_per_ip=self.mean_requests_per_ip,
+            top_endpoint=self.top_endpoint,
+            top_endpoint_share=self.top_endpoint_share,
+            status_4xx_rate=self.status_4xx_rate,
+            status_5xx_rate=self.status_5xx_rate,
+            avg_latency_ms=self.avg_latency_ms,
+            p95_latency_ms=self.p95_latency_ms,
+            burstiness=self.burstiness,
+        )
 
     def __repr__(self) -> str:
         return f"<TrafficWindow id={self.id} start={self.window_start} rps={self.requests_per_sec}>"

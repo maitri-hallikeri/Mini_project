@@ -3,26 +3,38 @@ Background scheduler that drives the pipeline loop.
 
 Owner: Member 3 (backend core).
 
-The scheduler starts only when ``PIPELINE_ENABLED=true`` (default: false).
-This means the application boots and passes all tests without any module
-stub raising ``NotImplementedError``.
+Every STATEFUL object (log source, aggregator, extractor, baseline store,
+detectors, scorer, persistence detectors, mitigation controller, recovery
+manager) is constructed exactly ONCE in ``start()`` — never inside the tick
+loop, so cross-window state (persistence counters, active mitigation
+actions, learned baseline) survives between cycles.
 
-When enabled, ``PipelineScheduler`` creates a ``Pipeline`` instance with
-stub implementations and calls ``run_cycle()`` every ``WINDOW_SECONDS``.
-
-TODO(member3): Replace the stub module constructors below with real
-implementations once Members 1 and 2 have completed their modules.
+The loop ticks every ``TICK_SECONDS`` (2 s) while windows stay 10 s wide
+(``Settings.WINDOW_SECONDS``).  If the Nginx access log does not exist yet
+(e.g. nginx started after the backend), the scheduler waits for it instead
+of failing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
+from pathlib import Path
 
 from app.core.config import get_settings
+from app.orchestrator.baseline_seeder import DEFAULT_BASELINE_CSV, seed_baseline_store
 from app.orchestrator.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
+
+# How often run_cycle() is called. Windows remain 10 s wide
+# (Settings.WINDOW_SECONDS); the shorter tick means a completed window is
+# picked up quickly instead of waiting a full window length.
+TICK_SECONDS = 2
+
+# How long to wait (seconds) for the access log to appear before giving up.
+LOG_WAIT_TIMEOUT_S = 120
 
 
 class PipelineScheduler:
@@ -41,14 +53,120 @@ class PipelineScheduler:
         self._settings = get_settings()
         self._task: asyncio.Task | None = None
         self._running = False
+        self._pipeline = None
 
     async def start(self) -> None:
-        """Launch the background loop as an asyncio task."""
+        """Build every stateful component once, then launch the tick loop."""
+        settings = self._settings
+        log_path = settings.NGINX_ACCESS_LOG_PATH
+
+        # Wait for the Nginx access log (nginx may start after the backend).
+        waited = 0
+        while not os.path.exists(log_path):
+            if waited >= LOG_WAIT_TIMEOUT_S:
+                logger.error(
+                    "Access log %s still missing after %ds — pipeline not started.",
+                    log_path,
+                    waited,
+                )
+                return
+            if waited == 0:
+                logger.info("Waiting for access log at %s ...", log_path)
+            await asyncio.sleep(1)
+            waited += 1
+
+        # ------------------------------------------------------------------ #
+        # Traffic analysis (Member 1) — stateful, build once.
+        # ------------------------------------------------------------------ #
+        from app.modules.traffic_analysis.baseline import InMemoryBaselineStore
+        from app.modules.traffic_analysis.features import WindowFeatureExtractor
+        from app.modules.traffic_analysis.log_source import NginxLogSource
+        from app.modules.traffic_analysis.windowing import FixedWindowAggregator
+
+        log_source = NginxLogSource(log_path)
+        window_aggregator = FixedWindowAggregator(settings.WINDOW_SECONDS)
+        feature_extractor = WindowFeatureExtractor()
+
+        baseline_store = InMemoryBaselineStore()
+        csv_path = Path(DEFAULT_BASELINE_CSV)
+        if csv_path.is_file():
+            seed_baseline_store(baseline_store, csv_path)
+            logger.info("Baseline store pre-seeded from %s", csv_path)
+        else:
+            logger.warning(
+                "Baseline CSV %s not found — StatisticalDetector stays blind "
+                "until 30 windows are learned.",
+                csv_path,
+            )
+
+        # ------------------------------------------------------------------ #
+        # Detection (Member 2) — stateful persistence counters, build once.
+        # ------------------------------------------------------------------ #
+        from app.modules.detection.engine import DetectionEngine
+        from app.modules.detection.multi_signal_persistence import (
+            MultiSignalPersistenceDetector,
+        )
+        from app.modules.detection.p99_detector import P99Detector
+        from app.modules.detection.risk_scoring import WeightedRiskScorer
+        from app.modules.detection.rules import RuleDetector
+        from app.modules.detection.statistical import StatisticalDetector
+        from app.modules.detection.temporal_persistence import (
+            TemporalPersistenceDetector,
+        )
+        from app.orchestrator.detection_runner import DetectionRunner
+
+        engine = DetectionEngine(
+            detectors=[RuleDetector(), StatisticalDetector()],
+            scorer=WeightedRiskScorer(),
+        )
+        detection_runner = DetectionRunner(
+            engine=engine,
+            p99=P99Detector(),
+            multi=MultiSignalPersistenceDetector(),
+            temporal=TemporalPersistenceDetector(),
+        )
+
+        # ------------------------------------------------------------------ #
+        # Mitigation and recovery (Member 2) — constructed once for the
+        # upcoming hook points; NOT called by the pipeline yet.
+        # ------------------------------------------------------------------ #
+        from app.modules.mitigation.controller import DefaultMitigationController
+        from app.modules.recovery.health_checker import HttpHealthChecker
+        from app.modules.recovery.recovery_manager import DefaultRecoveryManager
+
+        mitigation_ctrl = DefaultMitigationController()
+        health_checker = HttpHealthChecker(replica_urls=settings.replica_url_list)
+        recovery_manager = DefaultRecoveryManager(
+            failure_threshold=settings.FAILURE_THRESHOLD,
+            upstream_path=settings.NGINX_UPSTREAM_PATH,
+        )
+
+        # ------------------------------------------------------------------ #
+        # DB session factory — one session per pipeline cycle.
+        # ------------------------------------------------------------------ #
+        from app.core.database import SessionLocal
+        from app.orchestrator.pipeline import Pipeline
+
+        self._pipeline = Pipeline(
+            log_source=log_source,
+            window_aggregator=window_aggregator,
+            feature_extractor=feature_extractor,
+            baseline_store=baseline_store,
+            detection_runner=detection_runner,
+            mitigation_ctrl=mitigation_ctrl,
+            health_checker=health_checker,
+            recovery_manager=recovery_manager,
+            session_factory=SessionLocal,
+            bus=event_bus,
+        )
+
         self._running = True
         self._task = asyncio.create_task(self._loop(), name="pipeline-scheduler")
         logger.info(
-            "PipelineScheduler started (interval=%ds).",
-            self._settings.WINDOW_SECONDS,
+            "PipelineScheduler started (tick=%ds, window=%ds, log=%s).",
+            TICK_SECONDS,
+            settings.WINDOW_SECONDS,
+            log_path,
         )
 
     async def stop(self) -> None:
@@ -63,52 +181,10 @@ class PipelineScheduler:
         logger.info("PipelineScheduler stopped.")
 
     async def _loop(self) -> None:
-        """
-        Tick the pipeline every ``WINDOW_SECONDS``.
-
-        Errors inside ``run_cycle()`` are caught and logged so that a single
-        bad cycle does not crash the scheduler.
-        """
+        """Tick the pipeline every TICK_SECONDS; one bad cycle never kills the loop."""
         while self._running:
             try:
-                pipeline = self._build_pipeline()
-                await pipeline.run_cycle()
-            except NotImplementedError as exc:
-                # Expected until module stubs are implemented.
-                logger.warning("Pipeline cycle skipped (not implemented): %s", exc)
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("Pipeline cycle error: %s", exc)
-
-            await asyncio.sleep(self._settings.WINDOW_SECONDS)
-
-    def _build_pipeline(self):  # noqa: ANN201
-        """
-        Construct the ``Pipeline`` with all module dependencies.
-
-        TODO(member3): Replace each stub constructor call below with the real
-        implementation once Members 1 and 2 have completed their modules.
-        Import the real classes and inject them here.
-        """
-        from app.orchestrator.pipeline import Pipeline  # noqa: PLC0415
-
-        # --- Stub placeholders (all raise NotImplementedError when called) ---
-        # TODO(member3): replace with real module instances, e.g.:
-        #   from app.modules.traffic_analysis.log_source import NginxLogSource
-        #   log_source = NginxLogSource(self._settings.NGINX_ACCESS_LOG_PATH)
-
-        return Pipeline(
-            log_source=None,
-            window_aggregator=None,
-            feature_extractor=None,
-            baseline_store=None,
-            detection_engine=None,
-            mitigation_ctrl=None,
-            health_checker=None,
-            recovery_manager=None,
-            window_repo=None,
-            risk_repo=None,
-            mitigation_repo=None,
-            audit_repo=None,
-            incident_repo=None,
-            bus=event_bus,
-        )
+                await self._pipeline.run_cycle()
+            except Exception:  # noqa: BLE001
+                logger.exception("Pipeline cycle error")
+            await asyncio.sleep(TICK_SECONDS)

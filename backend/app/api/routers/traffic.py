@@ -3,7 +3,7 @@ Traffic window router.
 
 Owner: Member 3 (backend core).
 
-GET /api/v1/traffic/windows — returns an empty list until the pipeline is wired.
+GET /api/v1/traffic/windows — recent feature windows, newest first.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db_session
+from app.repositories.windows import WindowRepository
 from app.schemas.traffic import WindowFeatures
 
 router = APIRouter()
@@ -24,8 +25,8 @@ router = APIRouter()
     response_model=list[WindowFeatures],
     summary="List recent traffic windows",
     description=(
-        "Returns aggregated feature snapshots for recent time windows.  "
-        "Returns an empty list until the pipeline is running."
+        "Returns aggregated feature snapshots for recent time windows, "
+        "ordered by window start (newest first)."
     ),
 )
 def list_windows(
@@ -39,9 +40,6 @@ def list_windows(
     ),
     db: Session = Depends(get_db_session),
 ) -> list[WindowFeatures]:
-    """
-    Return recent traffic windows.
-
-    TODO(member3): call WindowRepository(db).list(limit, since) once implemented.
-    """
-    return []
+    """Return recent traffic windows, newest first."""
+    rows = WindowRepository(db).list(limit=limit, since=since)
+    return [row.to_features() for row in rows]
