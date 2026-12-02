@@ -99,6 +99,12 @@ services:
       RISK_CRITICAL_MIN: "85"
       DATABASE_URL: sqlite:///./data/app.db
       LOG_LEVEL: INFO
+      PROTECTION_ENABLED: "true"
+      CALM_WINDOWS_BEFORE_ROLLBACK: "3"
+    # Add root group (GID=0) so appuser can access /var/run/docker.sock
+    # (socket is owned root:root with group-write; this avoids running as root).
+    group_add:
+      - "0"
     depends_on:
       - app1
       - app2

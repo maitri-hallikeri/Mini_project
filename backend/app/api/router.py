@@ -12,6 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.routers import (
+    demo,
     health,
     incidents,
     metrics,
@@ -30,3 +31,4 @@ api_router.include_router(mitigations.router, prefix="/mitigations", tags=["miti
 api_router.include_router(incidents.router, prefix="/incidents", tags=["incidents"])
 api_router.include_router(replicas.router, prefix="/replicas", tags=["replicas"])
 api_router.include_router(metrics.router, prefix="/metrics", tags=["metrics"])
+api_router.include_router(demo.router, prefix="/demo", tags=["demo"])

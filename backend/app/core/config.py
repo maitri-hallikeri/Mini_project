@@ -89,6 +89,14 @@ class Settings(BaseSettings):
     # Mitigation
     # ------------------------------------------------------------------ #
     MITIGATION_DEFAULT_TTL_S: int = Field(default=300, ge=1)
+    # Comma-separated IPs that are never blocked or rate-limited.
+    # Always includes 127.0.0.1 and ::1; the backend's own address is added
+    # at runtime by the mitigation controller.
+    MITIGATION_ALLOWLIST: str = "127.0.0.1,::1,172.0.0.0/8"
+    # When false, the pipeline detects and records but applies no Nginx rules.
+    PROTECTION_ENABLED: bool = True
+    # Number of consecutive LOW-risk windows before active rules are rolled back.
+    CALM_WINDOWS_BEFORE_ROLLBACK: int = Field(default=3, ge=1)
 
     # ------------------------------------------------------------------ #
     # Risk thresholds — placeholder values, to be tuned by Member 2.
@@ -109,6 +117,11 @@ class Settings(BaseSettings):
     def replica_url_list(self) -> list[str]:
         """Return REPLICA_URLS as a list of stripped URL strings."""
         return [u.strip() for u in self.REPLICA_URLS.split(",") if u.strip()]
+
+    @property
+    def mitigation_allowlist_entries(self) -> list[str]:
+        """Return MITIGATION_ALLOWLIST as a list of stripped strings."""
+        return [e.strip() for e in self.MITIGATION_ALLOWLIST.split(",") if e.strip()]
 
     @field_validator("LOG_LEVEL")
     @classmethod

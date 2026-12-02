@@ -1,10 +1,7 @@
 """
 Mitigation actions router.
 
-Owner: Member 3 (backend core).  Rollback logic: Member 2 + Member 3.
-
-GET  /api/v1/mitigations              — empty list until pipeline is wired.
-POST /api/v1/mitigations/{id}/rollback — 501 stub.
+Owner: Member 3 (backend core).
 """
 
 from __future__ import annotations
@@ -13,6 +10,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db_session
+from app.repositories.mitigations import MitigationRepository
 from app.schemas.mitigation import ActionStatus, MitigationAction
 
 router = APIRouter()
@@ -22,42 +20,44 @@ router = APIRouter()
     "",
     response_model=list[MitigationAction],
     summary="List mitigation actions",
-    description=(
-        "Returns applied mitigation actions.  "
-        "Filter by status (ACTIVE, EXPIRED, ROLLED_BACK, FAILED).  "
-        "Returns an empty list until the pipeline is running."
-    ),
 )
 def list_mitigations(
     status: ActionStatus | None = Query(default=None, description="Filter by action status."),
     db: Session = Depends(get_db_session),
 ) -> list[MitigationAction]:
-    """
-    Return mitigation actions, optionally filtered by status.
-
-    TODO(member3): call MitigationRepository(db).list(status) once implemented.
-    """
-    return []
+    repo = MitigationRepository(db)
+    rows = repo.list(status=status)
+    return [repo.to_schema(row) for row in rows]
 
 
 @router.post(
     "/{action_id}/rollback",
+    response_model=MitigationAction,
     summary="Roll back a mitigation action",
-    description=(
-        "Manually rolls back (cancels) an ACTIVE mitigation action before it expires.  "
-        "Not yet implemented — returns 501."
-    ),
-    status_code=501,
 )
 def rollback_mitigation(
-    action_id: str = Path(..., description="UUID of the mitigation action to roll back."),
+    action_id: str = Path(..., description="UUID of the action to roll back."),
     db: Session = Depends(get_db_session),
-) -> dict:
-    """
-    Roll back a mitigation action.
+) -> MitigationAction:
+    from fastapi import HTTPException  # noqa: PLC0415
 
-    TODO(member2/member3): implement rollback logic in MitigationController,
-    update action status to ROLLED_BACK via MitigationRepository, and write an
-    AuditRecord via AuditRepository.
-    """
-    return {"detail": "TODO(member2/member3): not implemented", "code": "NOT_IMPLEMENTED"}
+    from app.orchestrator.scheduler import _scheduler_instance  # noqa: PLC0415
+
+    # First try in-memory controller (live pipeline).
+    if _scheduler_instance is not None and _scheduler_instance._pipeline is not None:  # noqa: SLF001
+        ctrl = _scheduler_instance._pipeline._mitigation_ctrl  # noqa: SLF001
+        if ctrl is not None:
+            try:
+                action = ctrl.rollback(action_id, actor="operator")
+                # Sync DB status.
+                MitigationRepository(db).update_status(action_id, action.status)
+                return action
+            except KeyError:
+                pass
+
+    # Fallback: DB-only rollback.
+    repo = MitigationRepository(db)
+    row = repo.update_status(action_id, ActionStatus.ROLLED_BACK)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Action '{action_id}' not found.")
+    return repo.to_schema(row)

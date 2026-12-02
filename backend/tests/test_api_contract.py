@@ -76,16 +76,13 @@ def test_mitigations_accepts_status_param(client):
 
 
 # ------------------------------------------------------------------ #
-# POST /api/v1/mitigations/{id}/rollback  → 501
+# POST /api/v1/mitigations/{id}/rollback  → 404 for unknown id
 # ------------------------------------------------------------------ #
 
 
-def test_mitigations_rollback_501(client):
+def test_mitigations_rollback_404_unknown(client):
     r = client.post("/api/v1/mitigations/nonexistent-id/rollback")
-    assert r.status_code == 501
-    body = r.json()
-    assert "detail" in body
-    assert "TODO" in body["detail"]
+    assert r.status_code == 404
 
 
 # ------------------------------------------------------------------ #

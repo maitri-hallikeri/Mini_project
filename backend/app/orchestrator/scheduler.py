@@ -28,6 +28,9 @@ from app.orchestrator.event_bus import event_bus
 
 logger = logging.getLogger(__name__)
 
+# Module-level reference so API endpoints can reach the running scheduler.
+_scheduler_instance: PipelineScheduler | None = None
+
 # How often run_cycle() is called. Windows remain 10 s wide
 # (Settings.WINDOW_SECONDS); the shorter tick means a completed window is
 # picked up quickly instead of waiting a full window length.
@@ -57,6 +60,8 @@ class PipelineScheduler:
 
     async def start(self) -> None:
         """Build every stateful component once, then launch the tick loop."""
+        global _scheduler_instance  # noqa: PLW0603
+        _scheduler_instance = self
         settings = self._settings
         log_path = settings.NGINX_ACCESS_LOG_PATH
 
@@ -130,11 +135,14 @@ class PipelineScheduler:
         # Mitigation and recovery (Member 2) — constructed once for the
         # upcoming hook points; NOT called by the pipeline yet.
         # ------------------------------------------------------------------ #
+        from app.modules.mitigation.audit import DbAuditLogger
         from app.modules.mitigation.controller import DefaultMitigationController
         from app.modules.recovery.health_checker import HttpHealthChecker
         from app.modules.recovery.recovery_manager import DefaultRecoveryManager
 
-        mitigation_ctrl = DefaultMitigationController()
+        mitigation_ctrl = DefaultMitigationController(
+            audit_logger=DbAuditLogger(),  # will get repo wired below
+        )
         health_checker = HttpHealthChecker(replica_urls=settings.replica_url_list)
         recovery_manager = DefaultRecoveryManager(
             failure_threshold=settings.FAILURE_THRESHOLD,
@@ -158,6 +166,8 @@ class PipelineScheduler:
             recovery_manager=recovery_manager,
             session_factory=SessionLocal,
             bus=event_bus,
+            protection_enabled=settings.PROTECTION_ENABLED,
+            calm_windows=settings.CALM_WINDOWS_BEFORE_ROLLBACK,
         )
 
         self._running = True

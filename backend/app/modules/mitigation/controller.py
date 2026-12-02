@@ -80,6 +80,25 @@ class DefaultMitigationController(MitigationController):
 
         self._writer.write_blocklist(blocked_ips)
         self._writer.write_rate_limits(rate_rules)
+
+        # Per-IP rate limits: MEDIUM → soft zone (20r/s), HIGH → strict zone (5r/s).
+        soft_ips = [
+            a.target
+            for a in active_actions
+            if a.action_type == ActionType.RATE_LIMIT
+            and a.target and not a.target.startswith("/")
+            and a.parameters.get("rate", 20) >= 10
+        ]
+        strict_ips = [
+            a.target
+            for a in active_actions
+            if a.action_type == ActionType.RATE_LIMIT
+            and a.target and not a.target.startswith("/")
+            and a.parameters.get("rate", 20) < 10
+        ]
+        if hasattr(self._writer, "write_ip_rate_limits"):
+            self._writer.write_ip_rate_limits(soft_ips, strict_ips)
+
         self._writer.reload()
 
     def decide(self, assessment: RiskAssessment) -> list[MitigationAction]:
