@@ -102,6 +102,7 @@ services:
       PROTECTION_ENABLED: "true"
       CALM_WINDOWS_BEFORE_ROLLBACK: "3"
       MIN_WINDOW_REQUESTS: "20"
+      MIN_OFFENDER_REQUESTS: "50"
       MITIGATION_ALLOWLIST: 127.0.0.1,::1
     # Add root group (GID=0) so appuser can access /var/run/docker.sock
     # (socket is owned root:root with group-write; this avoids running as root).

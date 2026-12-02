@@ -23,6 +23,7 @@ Steps executed per cycle:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -118,6 +119,36 @@ class Pipeline:
         self._protection_enabled = value
         logger.info("Protection switch set to %s", value)
 
+    def _filter_offenders(
+        self,
+        assessment: RiskAssessment,
+        records: list[RequestLogRecord],
+    ) -> RiskAssessment:
+        """
+        Keep an IP in offending_ips only when it sent at least
+        MIN_OFFENDER_REQUESTS requests in this window and is not
+        allowlisted.  Low-volume legit IPs that a detector flagged are
+        dropped so the controller never rate-limits them.
+        """
+        if not assessment.offending_ips:
+            return assessment
+        counts = Counter(r.remote_addr for r in records)
+        min_req = self._settings.MIN_OFFENDER_REQUESTS
+        kept = [
+            ip for ip in assessment.offending_ips
+            if counts.get(ip, 0) >= min_req
+            and not self._settings.is_allowlisted(ip)
+        ]
+        dropped = [ip for ip in assessment.offending_ips if ip not in kept]
+        if dropped:
+            logger.info(
+                "Offender filter dropped %d low-volume IP(s): %s",
+                len(dropped), ", ".join(dropped),
+            )
+        if kept != assessment.offending_ips:
+            assessment = assessment.model_copy(update={"offending_ips": kept})
+        return assessment
+
     def _make_low_assessment(self, features: WindowFeatures, reason: str) -> RiskAssessment:
         """Return a LOW RiskAssessment with one explanatory signal."""
         return RiskAssessment(
@@ -202,6 +233,10 @@ class Pipeline:
                     "window_start": features.window_start,
                     "window_end": features.window_end,
                 })
+
+            # Offender filter: only IPs with >= MIN_OFFENDER_REQUESTS
+            # requests in this window reach the controller (and the API).
+            assessment = self._filter_offenders(assessment, filtered_records)
 
             # Step 6: persist.
             with self._session_factory() as session:

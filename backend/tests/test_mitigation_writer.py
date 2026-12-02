@@ -48,6 +48,27 @@ class TestWriteRateLimits:
         assert "proxy_pass         http://app;" in txt
         assert "proxy_set_header" in txt
 
+    def test_location_block_also_carries_soft_and_strict_zones(self, writer, tmp_path):
+        """Each generated location must repeat the per-IP zones — nginx does
+        not inherit limit_req from an outer location (the /search bypass)."""
+        writer.write_rate_limits([{"target": "/search", "burst": 15}])
+        txt = (tmp_path / "rate_limits.conf").read_text()
+        assert "limit_req zone=cloudshield_zone burst=15 nodelay;" in txt
+        assert "limit_req zone=cloudshield_soft burst=40 nodelay;" in txt
+        assert "limit_req zone=cloudshield_strict burst=10 nodelay;" in txt
+
+    def test_every_location_block_has_all_three_zones(self, writer, tmp_path):
+        writer.write_rate_limits([
+            {"target": "/search", "burst": 15},
+            {"target": "/api/items", "burst": 30},
+        ])
+        txt = (tmp_path / "rate_limits.conf").read_text()
+        for path in ("/search", "/api/items"):
+            block = txt.split(f"location {path} {{")[1].split("}")[0]
+            assert "limit_req zone=cloudshield_zone" in block, path
+            assert "limit_req zone=cloudshield_soft" in block, path
+            assert "limit_req zone=cloudshield_strict" in block, path
+
     def test_ip_target_produces_comment_not_location(self, writer, tmp_path):
         writer.write_rate_limits([{"target": "10.0.0.1", "rate": 5, "burst": 10}])
         txt = (tmp_path / "rate_limits.conf").read_text()

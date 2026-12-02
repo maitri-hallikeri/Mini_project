@@ -99,6 +99,9 @@ class Settings(BaseSettings):
     CALM_WINDOWS_BEFORE_ROLLBACK: int = Field(default=3, ge=1)
     # Minimum real requests in a window (after allowlist filter) to run detectors.
     MIN_WINDOW_REQUESTS: int = Field(default=20, ge=1)
+    # An IP is only kept in offending_ips when it sent at least this many
+    # requests in the window (prevents low-volume legit IPs being limited).
+    MIN_OFFENDER_REQUESTS: int = Field(default=50, ge=1)
 
     # ------------------------------------------------------------------ #
     # Risk thresholds — placeholder values, to be tuned by Member 2.

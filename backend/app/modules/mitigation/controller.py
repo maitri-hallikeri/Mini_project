@@ -6,6 +6,7 @@ Owner: Member 2.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -17,6 +18,8 @@ from app.modules.mitigation.interfaces import AuditLogger, MitigationController,
 from app.modules.mitigation.nginx_writer import NginxRuleWriter
 from app.schemas.detection import RiskAssessment, RiskLevel
 from app.schemas.mitigation import ActionStatus, ActionType, MitigationAction
+
+logger = logging.getLogger(__name__)
 
 # Legacy constant kept for backward compatibility — real filtering uses Settings.
 WHITELISTED_IPS = {"127.0.0.1", "::1", "localhost"}
@@ -110,20 +113,14 @@ class DefaultMitigationController(MitigationController):
         actions: list[MitigationAction] = []
 
         if level == RiskLevel.LOW:
-            actions.append(
-                MitigationAction(
-                    id=str(uuid.uuid4()),
-                    action_type=ActionType.LOG_ONLY,
-                    status=ActionStatus.ACTIVE,
-                    target=None,
-                    parameters={"score": assessment.score},
-                    risk_level=level.value,
-                    reason="Normal traffic baseline; logging observation only.",
-                    created_at=now,
-                    expires_at=None,
-                )
+            # LOG_ONLY actions are no longer created or persisted — a LOW
+            # window just logs.  This keeps GET /mitigations free of noise
+            # and _sync_nginx is never called for idle traffic.
+            logger.info(
+                "LOW window (score %.1f): no mitigation action; observation only.",
+                assessment.score,
             )
-            return actions
+            return []
 
         if level == RiskLevel.MEDIUM:
             ttl = min(120, self._default_ttl_s)

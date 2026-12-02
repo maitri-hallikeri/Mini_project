@@ -23,6 +23,24 @@ from app.models.base import Base
 TEST_DATABASE_URL = "sqlite://"  # pure in-memory, no file
 
 
+@pytest.fixture(autouse=True)
+def _no_docker(monkeypatch):
+    """Keep unit tests away from the host Docker daemon.
+
+    NginxRuleWriter falls back to the local nginx binary (a no-op in
+    CI/dev), so tests never exec into or reload the real containers.
+    """
+    try:
+        import docker
+
+        def _unreachable(*args, **kwargs):
+            raise RuntimeError("Docker daemon disabled in unit tests")
+
+        monkeypatch.setattr(docker, "from_env", _unreachable)
+    except ImportError:
+        pass  # docker SDK not installed — nothing to block
+
+
 @pytest.fixture(scope="function")
 def db_engine():
     """Fresh in-memory SQLite engine for one test function.

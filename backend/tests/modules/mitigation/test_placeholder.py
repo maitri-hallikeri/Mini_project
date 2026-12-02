@@ -32,15 +32,22 @@ def _make_assessment(
     )
 
 
-def test_low_risk_produces_log_only(tmp_path):
+def test_low_risk_produces_no_actions(tmp_path):
+    """A LOW assessment must produce NO actions at all (LOG_ONLY removed).
+
+    Nothing is created, nothing is persisted, and _sync_nginx must never
+    run for idle traffic.
+    """
     writer = NginxRuleWriter(str(tmp_path / "blocklist.conf"))
     audit = DbAuditLogger()
     ctrl = DefaultMitigationController(rule_writer=writer, audit_logger=audit)
 
     actions = ctrl.decide(_make_assessment(RiskLevel.LOW, score=10.0))
-    assert len(actions) == 1
-    assert actions[0].action_type == ActionType.LOG_ONLY
-    assert actions[0].expires_at is None
+    applied = ctrl.apply(actions)
+
+    assert actions == []
+    assert applied == []
+    assert len(ctrl._actions) == 0  # noqa: SLF001 — nothing stored
 
 
 def test_medium_risk_rate_limits_without_blocking(tmp_path):
