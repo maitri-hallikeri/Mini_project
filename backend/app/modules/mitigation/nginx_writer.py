@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 
 from app.modules.mitigation.interfaces import RuleWriter
 
@@ -166,7 +165,10 @@ class NginxRuleWriter(RuleWriter):
         for path in dynamic_files:
             if os.path.exists(path):
                 bak = path + ".bak"
-                shutil.copy2(path, bak)
+                # Use open() — shutil.copy/copy2 try to set file mode/timestamps
+                # which fails on host-bind-mounted volumes inside Docker.
+                with open(path, "rb") as src, open(bak, "wb") as dst:
+                    dst.write(src.read())
                 backups[path] = bak
 
         try:
@@ -175,9 +177,11 @@ class NginxRuleWriter(RuleWriter):
             exit_code = result.exit_code
             if exit_code != 0:
                 stderr = (result.output[1] or b"").decode(errors="replace")
-                # Restore backups.
+                # Restore backups (copy without preserving timestamps to avoid
+                # PermissionError on host-mounted volumes).
                 for path, bak in backups.items():
-                    shutil.copy2(bak, path)
+                    with open(bak, "rb") as src, open(path, "wb") as dst:
+                        dst.write(src.read())
                 raise RuntimeError(
                     f"nginx -t failed (exit {exit_code}): {stderr.strip()}"
                 )
