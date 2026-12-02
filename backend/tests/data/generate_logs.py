@@ -77,11 +77,23 @@ def spike_many_ips() -> list[str]:
     return lines
 
 
+def flood_3ip_300() -> list[str]:
+    """300 requests from 3 IPs (100 each), all /search, 400 ms each."""
+    ips = ["10.9.8.1", "10.9.8.2", "10.9.8.3"]
+    lines = []
+    for i in range(300):
+        second = i % 10
+        ip = ips[i % 3]
+        lines.append(line(ip, second, "/search?q=flood", 200, 0.400))
+    return lines
+
+
 def main() -> None:
     for name, lines in (
         ("normal_traffic.log", normal_traffic()),
         ("flood_3ip_search.log", flood_3ip_search()),
         ("spike_many_ips.log", spike_many_ips()),
+        ("flood_3ip_300.log", flood_3ip_300()),
     ):
         out = DATA_DIR / name
         out.write_text("\n".join(lines) + "\n", encoding="utf-8")

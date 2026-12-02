@@ -89,14 +89,16 @@ class Settings(BaseSettings):
     # Mitigation
     # ------------------------------------------------------------------ #
     MITIGATION_DEFAULT_TTL_S: int = Field(default=300, ge=1)
-    # Comma-separated IPs that are never blocked or rate-limited.
-    # Always includes 127.0.0.1 and ::1; the backend's own address is added
-    # at runtime by the mitigation controller.
-    MITIGATION_ALLOWLIST: str = "127.0.0.1,::1,172.0.0.0/8"
+    # Comma-separated IPs/CIDRs never blocked or rate-limited.
+    # Only 127.0.0.1 and ::1 by default — do NOT add private ranges.
+    # The pipeline strips these IPs from offending_ips before detection.
+    MITIGATION_ALLOWLIST: str = "127.0.0.1,::1"
     # When false, the pipeline detects and records but applies no Nginx rules.
     PROTECTION_ENABLED: bool = True
     # Number of consecutive LOW-risk windows before active rules are rolled back.
     CALM_WINDOWS_BEFORE_ROLLBACK: int = Field(default=3, ge=1)
+    # Minimum real requests in a window (after allowlist filter) to run detectors.
+    MIN_WINDOW_REQUESTS: int = Field(default=20, ge=1)
 
     # ------------------------------------------------------------------ #
     # Risk thresholds — placeholder values, to be tuned by Member 2.
@@ -122,6 +124,22 @@ class Settings(BaseSettings):
     def mitigation_allowlist_entries(self) -> list[str]:
         """Return MITIGATION_ALLOWLIST as a list of stripped strings."""
         return [e.strip() for e in self.MITIGATION_ALLOWLIST.split(",") if e.strip()]
+
+    def is_allowlisted(self, ip: str) -> bool:
+        """Return True if *ip* matches any entry in MITIGATION_ALLOWLIST (plain IP or CIDR)."""
+        import ipaddress  # noqa: PLC0415
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip in self.mitigation_allowlist_entries
+        for entry in self.mitigation_allowlist_entries:
+            try:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            except ValueError:
+                if ip == entry:
+                    return True
+        return False
 
     @field_validator("LOG_LEVEL")
     @classmethod

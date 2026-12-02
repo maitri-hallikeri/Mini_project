@@ -154,6 +154,15 @@ class PipelineScheduler:
         # ------------------------------------------------------------------ #
         from app.core.database import SessionLocal
         from app.orchestrator.pipeline import Pipeline
+        from app.repositories.audit import AuditRepository
+        from app.repositories.mitigations import MitigationRepository
+
+        # Wire a persistent mitigation repo and audit repo into the controller.
+        # We open a long-lived session for the controller (it manages its own
+        # commit cadence via the repo.add calls).
+        _mitigation_session = SessionLocal()
+        mitigation_ctrl._repo = MitigationRepository(_mitigation_session)  # noqa: SLF001
+        mitigation_ctrl._audit._repo = AuditRepository(_mitigation_session)  # noqa: SLF001
 
         self._pipeline = Pipeline(
             log_source=log_source,
@@ -168,6 +177,8 @@ class PipelineScheduler:
             bus=event_bus,
             protection_enabled=settings.PROTECTION_ENABLED,
             calm_windows=settings.CALM_WINDOWS_BEFORE_ROLLBACK,
+            allowlist=settings.mitigation_allowlist_entries,
+            min_window_requests=settings.MIN_WINDOW_REQUESTS,
         )
 
         self._running = True

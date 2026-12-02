@@ -194,6 +194,16 @@ Write-Host 'Docker is running and 4 containers are up.' -ForegroundColor Green
 Push-Location $repoRoot
 try {
     # ----------------------------------------------------------------- #
+    # Disable protection so the smoke test's own traffic doesn't trigger
+    # mitigations that break checks 1, 2, 5 and 6.
+    # ----------------------------------------------------------------- #
+    try {
+        Invoke-WebRequest -Uri 'http://localhost:8000/api/v1/demo/protection' `
+            -Method POST -Body '{"enabled":false}' -ContentType 'application/json' `
+            -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch {}
+
+    # ----------------------------------------------------------------- #
     # 1. Root returns 200 through Nginx
     # ----------------------------------------------------------------- #
     Write-Host ''
@@ -284,7 +294,7 @@ try {
     Write-Host ''
     Write-Host '5. deny -> 403, restore -> 200 ...' -ForegroundColor Yellow
 
-    $backup = "$blocklistPath.bak"
+    $backup = "$blocklistPath.smoke.bak"
     Copy-Item $blocklistPath $backup -Force
 
     Invoke-CheckBlock 'check 5' {
@@ -404,5 +414,11 @@ try {
     if ($script:failures.Count -gt 0) { exit 1 } else { exit 0 }
 }
 finally {
+    # Restore protection regardless of test outcome.
+    try {
+        Invoke-WebRequest -Uri 'http://localhost:8000/api/v1/demo/protection' `
+            -Method POST -Body '{"enabled":true}' -ContentType 'application/json' `
+            -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch {}
     Pop-Location
 }

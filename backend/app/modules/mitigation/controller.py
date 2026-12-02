@@ -18,7 +18,7 @@ from app.modules.mitigation.nginx_writer import NginxRuleWriter
 from app.schemas.detection import RiskAssessment, RiskLevel
 from app.schemas.mitigation import ActionStatus, ActionType, MitigationAction
 
-# Safeguard: never block localhost / internal loopback addresses
+# Legacy constant kept for backward compatibility — real filtering uses Settings.
 WHITELISTED_IPS = {"127.0.0.1", "::1", "localhost"}
 
 
@@ -40,6 +40,7 @@ class DefaultMitigationController(MitigationController):
         self._audit = audit_logger or DbAuditLogger()
         self._repo = mitigation_repo
         self._default_ttl_s = default_ttl_s or settings.MITIGATION_DEFAULT_TTL_S
+        self._settings = settings
 
         # In-memory store keyed by action.id so lifecycle operations work
         # standalone and in unit tests even before DB repositories are wired.
@@ -105,7 +106,7 @@ class DefaultMitigationController(MitigationController):
         """Choose proportional mitigation actions for a given RiskAssessment."""
         now = datetime.now(UTC)
         level = assessment.level
-        safe_ips = [ip for ip in assessment.offending_ips if ip not in WHITELISTED_IPS]
+        safe_ips = [ip for ip in assessment.offending_ips if not self._settings.is_allowlisted(ip)]
         actions: list[MitigationAction] = []
 
         if level == RiskLevel.LOW:
