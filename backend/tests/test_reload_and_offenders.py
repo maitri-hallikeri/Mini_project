@@ -135,11 +135,11 @@ class TestLogOnlyRemoved:
         assert applied == []
         assert calls == [], "LOG_ONLY path must never touch _sync_nginx"
 
-    def test_log_only_never_persisted_or_listed(self, db_session) -> None:
+    def test_log_only_never_persisted_or_listed(self, tmp_path, db_session) -> None:
         from app.repositories.mitigations import MitigationRepository
 
         repo = MitigationRepository(db_session)
-        writer = NginxRuleWriter("unused-because-fake")
+        writer = NginxRuleWriter(str(tmp_path / "blocklist.conf"))
         ctrl = DefaultMitigationController(rule_writer=writer, mitigation_repo=repo)
 
         # A LOW cycle must add nothing to the repository.
@@ -154,11 +154,11 @@ class TestLogOnlyRemoved:
         assert rows, "MEDIUM must persist actions"
         assert all(r.action_type != "LOG_ONLY" for r in rows)
 
-    def test_api_lists_no_log_only_after_low_cycle(self, db_session, client) -> None:
+    def test_api_lists_no_log_only_after_low_cycle(self, tmp_path, db_session, client) -> None:
         from app.repositories.mitigations import MitigationRepository
 
         repo = MitigationRepository(db_session)
-        writer = NginxRuleWriter("unused-because-fake")
+        writer = NginxRuleWriter(str(tmp_path / "blocklist.conf"))
         ctrl = DefaultMitigationController(rule_writer=writer, mitigation_repo=repo)
 
         # Several LOW cycles (what used to flood the endpoint).
@@ -217,7 +217,7 @@ def _build_pipeline():
 
 
 class TestOffenderFilter:
-    def test_16_ips_10_requests_yield_no_rate_limit(self) -> None:
+    def test_16_ips_10_requests_yield_no_rate_limit(self, tmp_path) -> None:
         """A detector flags 16 legit IPs (10 requests each); the filter
         drops them all, so no RATE_LIMIT action is created."""
         pipeline = _build_pipeline()
@@ -234,12 +234,11 @@ class TestOffenderFilter:
         assert filtered.offending_ips == []
 
         # The controller sees no offenders -> no RATE_LIMIT.
-        writer = NginxRuleWriter("unused-because-fake")
-        ctrl = DefaultMitigationController(rule_writer=writer)
+        ctrl = DefaultMitigationController(rule_writer=NginxRuleWriter(str(tmp_path / "b1.conf")))
         actions = ctrl.decide(filtered)
         assert not any(a.action_type.value == "RATE_LIMIT" for a in actions)
 
-    def test_3_ips_100_requests_yield_three_strict_limits(self) -> None:
+    def test_3_ips_100_requests_yield_three_strict_limits(self, tmp_path) -> None:
         """3 IPs x 100 requests on /search: all three survive the filter
         and each gets a strict (rate=5) RATE_LIMIT action."""
         pipeline = _build_pipeline()
@@ -255,7 +254,7 @@ class TestOffenderFilter:
         filtered = pipeline._filter_offenders(assessment, records)  # noqa: SLF001
         assert sorted(filtered.offending_ips) == sorted(ips)
 
-        writer = NginxRuleWriter("unused-because-fake")
+        writer = NginxRuleWriter(str(tmp_path / "b2.conf"))
         ctrl = DefaultMitigationController(rule_writer=writer)
         actions = ctrl.decide(filtered)
         rate_limits = [a for a in actions if a.action_type.value == "RATE_LIMIT"]
