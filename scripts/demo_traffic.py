@@ -51,11 +51,13 @@ def hit(state, host, port, path, ip):
 
 
 def legit_worker(args, ip, stop_at, t0, stats):
-    state = {}
-    while time.time() < stop_at:
-        code = hit(state, args.host, args.port, random.choice(LEGIT_PATHS), ip)
+        while time.time() < stop_at:
+        path = random.choice(LEGIT_PATHS)
+        code = hit(state, args.host, args.port, path, ip)
+        if code == 0:  # stale keep-alive connection after an nginx reload; browsers retry once
+            code = hit(state, args.host, args.port, path, ip)
         stats.add("legit", int(time.time() - t0), code)
-        time.sleep(random.uniform(0.5, 1.5))
+        time.sleep(random.uniform(2.0, 5.0))
 
 
 def attack_worker(args, ips, start_at, stop_at, t0, stats):
@@ -83,7 +85,7 @@ def main():
     ap.add_argument("--cooldown", type=int, default=40)
     ap.add_argument("--attackers", type=int, default=3, help="number of spoofed attacker IPs")
     ap.add_argument("--threads", type=int, default=40)
-    ap.add_argument("--legit-users", type=int, default=16)
+    ap.add_argument("--legit-users", type=int, default=40)
     args = ap.parse_args()
 
     if args.host not in ALLOWED_HOSTS:
