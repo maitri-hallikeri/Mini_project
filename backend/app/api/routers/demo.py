@@ -7,8 +7,11 @@ POST /api/v1/demo/reset       rolls back every active action and restores defaul
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db_session
 
 router = APIRouter()
 
@@ -24,6 +27,7 @@ class ProtectionResponse(BaseModel):
 class ResetResponse(BaseModel):
     reset: bool
     rolled_back: int
+    tables_cleared: list[str]
 
 
 @router.post(
@@ -66,11 +70,16 @@ def get_protection() -> ProtectionResponse:
     summary="[LAB] Roll back all active actions and restore default Nginx rule files",
     tags=["demo"],
 )
-def reset_demo() -> ResetResponse:
+def reset_demo(
+    clear_history: bool = Query(default=False, description="Also delete all rows from mitigations, audit, risk, and window tables."),
+    db: Session = Depends(get_db_session),
+) -> ResetResponse:
     """
     Roll back every ACTIVE mitigation action, restore blocklist.conf,
     rate_limits.conf and ip_rate_map.conf to their empty defaults,
     validate with nginx -t, and reload.  Resets the consecutive-low counter.
+    When clear_history=true also truncates the mitigations, audit_logs,
+    risk_assessments, and traffic_windows tables (never the baseline).
     """
     from app.orchestrator.pipeline import _restore_default_rules  # noqa: PLC0415
     from app.orchestrator.scheduler import _scheduler_instance  # noqa: PLC0415
@@ -94,4 +103,16 @@ def reset_demo() -> ResetResponse:
             _restore_default_rules(ctrl._writer)  # noqa: SLF001
         pipeline._consecutive_low = 0  # noqa: SLF001
 
-    return ResetResponse(reset=True, rolled_back=rolled_back)
+    tables_cleared: list[str] = []
+    if clear_history:
+        from app.models.audit_log import AuditLog  # noqa: PLC0415
+        from app.models.mitigation_action import MitigationActionModel  # noqa: PLC0415
+        from app.models.risk_assessment import RiskAssessmentModel  # noqa: PLC0415
+        from app.models.traffic_window import TrafficWindow  # noqa: PLC0415
+
+        for model_cls in (AuditLog, MitigationActionModel, RiskAssessmentModel, TrafficWindow):
+            db.query(model_cls).delete(synchronize_session=False)
+            tables_cleared.append(model_cls.__tablename__)
+        db.commit()
+
+    return ResetResponse(reset=True, rolled_back=rolled_back, tables_cleared=tables_cleared)

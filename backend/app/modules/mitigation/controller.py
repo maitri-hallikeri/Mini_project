@@ -105,6 +105,14 @@ class DefaultMitigationController(MitigationController):
 
         self._writer.reload()
 
+    def _find_active_monitoring(self) -> MitigationAction | None:
+        """Return the existing ACTIVE INCREASE_MONITORING action, if any."""
+        return next(
+            (a for a in self._actions.values()
+             if a.status == ActionStatus.ACTIVE and a.action_type == ActionType.INCREASE_MONITORING),
+            None,
+        )
+
     def decide(self, assessment: RiskAssessment) -> list[MitigationAction]:
         """Choose proportional mitigation actions for a given RiskAssessment."""
         now = datetime.now(UTC)
@@ -125,19 +133,25 @@ class DefaultMitigationController(MitigationController):
         if level == RiskLevel.MEDIUM:
             ttl = min(120, self._default_ttl_s)
             expires = now + timedelta(seconds=ttl)
-            actions.append(
-                MitigationAction(
-                    id=str(uuid.uuid4()),
-                    action_type=ActionType.INCREASE_MONITORING,
-                    status=ActionStatus.ACTIVE,
-                    target=None,
-                    parameters={"duration_s": ttl, "score": assessment.score},
-                    risk_level=level.value,
-                    reason=f"Medium risk ({assessment.score}/100): tightening monitoring.",
-                    created_at=now,
-                    expires_at=expires,
+            existing_mon = self._find_active_monitoring()
+            if existing_mon is not None:
+                # Refresh expiry in place — no new row, no nginx sync needed.
+                existing_mon.expires_at = expires
+                existing_mon.parameters = {"duration_s": ttl, "score": assessment.score}
+            else:
+                actions.append(
+                    MitigationAction(
+                        id=str(uuid.uuid4()),
+                        action_type=ActionType.INCREASE_MONITORING,
+                        status=ActionStatus.ACTIVE,
+                        target=None,
+                        parameters={"duration_s": ttl, "score": assessment.score},
+                        risk_level=level.value,
+                        reason=f"Medium risk ({assessment.score}/100): tightening monitoring.",
+                        created_at=now,
+                        expires_at=expires,
+                    )
                 )
-            )
             for ip in safe_ips:
                 if not self._is_target_already_active(ip, ActionType.RATE_LIMIT):
                     actions.append(

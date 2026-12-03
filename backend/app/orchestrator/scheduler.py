@@ -137,15 +137,43 @@ class PipelineScheduler:
         # ------------------------------------------------------------------ #
         from app.modules.mitigation.audit import DbAuditLogger
         from app.modules.mitigation.controller import DefaultMitigationController
+        from app.modules.mitigation.nginx_writer import NginxRuleWriter
         from app.modules.recovery.health_checker import HttpHealthChecker
         from app.modules.recovery.recovery_manager import DefaultRecoveryManager
 
+        # Real restart_fn: find the container by its compose service name
+        # (which equals the replica_id — app1, app2) and restart it.
+        def _make_docker_restart_fn():
+            def _restart(replica_id: str) -> bool:
+                try:
+                    import docker  # noqa: PLC0415
+                    client = docker.from_env()
+                    try:
+                        containers = client.containers.list(
+                            filters={"label": f"com.docker.compose.service={replica_id}"}
+                        )
+                        if not containers:
+                            logger.warning("No container found for replica %s", replica_id)
+                            return False
+                        containers[0].restart(timeout=10)
+                        logger.info("Restarted container for replica %s", replica_id)
+                        return True
+                    finally:
+                        client.close()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Docker restart of %s failed: %s", replica_id, exc)
+                    return False
+            return _restart
+
+        nginx_writer = NginxRuleWriter(settings.NGINX_BLOCKLIST_PATH)
         mitigation_ctrl = DefaultMitigationController(
-            audit_logger=DbAuditLogger(),  # will get repo wired below
+            audit_logger=DbAuditLogger(),
+            rule_writer=nginx_writer,
         )
         health_checker = HttpHealthChecker(replica_urls=settings.replica_url_list)
         recovery_manager = DefaultRecoveryManager(
             failure_threshold=settings.FAILURE_THRESHOLD,
+            restart_fn=_make_docker_restart_fn(),
             upstream_path=settings.NGINX_UPSTREAM_PATH,
         )
 
@@ -164,6 +192,20 @@ class PipelineScheduler:
         mitigation_ctrl._repo = MitigationRepository(_mitigation_session)  # noqa: SLF001
         mitigation_ctrl._audit._repo = AuditRepository(_mitigation_session)  # noqa: SLF001
 
+        from app.orchestrator.recovery_runner import RecoveryRunner
+
+        recovery_runner = RecoveryRunner(
+            health_checker=health_checker,
+            recovery_manager=recovery_manager,
+            session_factory=SessionLocal,
+            bus=event_bus,
+            upstream_path=settings.NGINX_UPSTREAM_PATH,
+            nginx_writer=nginx_writer,
+            replica_urls=settings.replica_url_list,
+        )
+
+        self._recovery_runner = recovery_runner
+
         self._pipeline = Pipeline(
             log_source=log_source,
             window_aggregator=window_aggregator,
@@ -179,6 +221,7 @@ class PipelineScheduler:
             calm_windows=settings.CALM_WINDOWS_BEFORE_ROLLBACK,
             allowlist=settings.mitigation_allowlist_entries,
             min_window_requests=settings.MIN_WINDOW_REQUESTS,
+            recovery_runner=recovery_runner,
         )
 
         self._running = True

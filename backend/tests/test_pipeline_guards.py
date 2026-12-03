@@ -469,7 +469,10 @@ class TestResetEndpoint:
         monkeypatch.setattr(scheduler_module, "_scheduler_instance", None)
         r = client.post("/api/v1/demo/reset")
         assert r.status_code == 200
-        assert r.json() == {"reset": True, "rolled_back": 0}
+        body = r.json()
+        assert body["reset"] is True
+        assert body["rolled_back"] == 0
+        assert body["tables_cleared"] == []
 
 
 # ---------------------------------------------------------------------------

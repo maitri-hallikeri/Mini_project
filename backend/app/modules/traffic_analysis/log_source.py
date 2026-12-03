@@ -1,11 +1,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
 from app.modules.traffic_analysis.interfaces import LogSource
 from app.modules.traffic_analysis.parser import NginxLogParser
 from app.schemas.traffic import RequestLogRecord
+
+logger = logging.getLogger(__name__)
 
 
 class NginxLogSource(LogSource):
@@ -27,7 +30,6 @@ class NginxLogSource(LogSource):
             file_stat = os.stat(self._log_path)
         except FileNotFoundError:
             return []
-
         current_identity = (
             file_stat.st_dev,
             file_stat.st_ino,
@@ -59,9 +61,13 @@ class NginxLogSource(LogSource):
             self._pending = b""
 
         # Read only newly appended data.
-        self._file.seek(self._position)
-        new_data = self._file.read()
-        self._position = self._file.tell()
+        try:
+            self._file.seek(self._position)
+            new_data = self._file.read()
+            self._position = self._file.tell()
+        except OSError as exc:
+            logger.warning("OSError reading %s (offset %d): %s — skipping cycle", self._log_path, self._position, exc)
+            return []
 
         if not new_data:
             return []

@@ -89,6 +89,7 @@ class Pipeline:
         calm_windows: int = 3,
         allowlist: list[str] | None = None,
         min_window_requests: int = 20,
+        recovery_runner: Any = None,
     ) -> None:
         self._log_source = log_source
         self._window_aggregator = window_aggregator
@@ -106,6 +107,8 @@ class Pipeline:
         self._allowlist = allowlist or ["127.0.0.1", "::1"]
         self._min_window_requests = min_window_requests
         self._settings = get_settings()
+        self._recovery_runner = recovery_runner
+        self._cycle_count = 0
 
     # ------------------------------------------------------------------ #
     # Protection switch — toggled by POST /api/v1/demo/protection
@@ -180,6 +183,7 @@ class Pipeline:
 
     async def run_cycle(self) -> None:
         now = datetime.now(UTC)
+        self._cycle_count += 1
 
         # Step 1: read new records.
         records: list[RequestLogRecord] = self._log_source.read_new_records()
@@ -280,9 +284,6 @@ class Pipeline:
                 # Always reset the counter so we don't loop.
                 self._consecutive_low = 0
 
-            # Steps 9-11: hooks (pending).
-            # TODO(member3): recovery, incidents.
-
             # Step 12: publish.
             await self._bus.publish("risk_update", assessment.model_dump(mode="json"))
 
@@ -295,3 +296,10 @@ class Pipeline:
                 assessment.level.value,
                 assessment.score,
             )
+
+        # Steps 9-10: health check every 2nd cycle (non-blocking).
+        if self._recovery_runner is not None and self._cycle_count % 2 == 0:
+            try:
+                await self._recovery_runner.run(self._protection_enabled)
+            except Exception:  # noqa: BLE001
+                logger.exception("Recovery runner error")
