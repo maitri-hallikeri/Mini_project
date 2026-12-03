@@ -51,7 +51,8 @@ def hit(state, host, port, path, ip):
 
 
 def legit_worker(args, ip, stop_at, t0, stats):
-        while time.time() < stop_at:
+    state = {}
+    while time.time() < stop_at:
         path = random.choice(LEGIT_PATHS)
         code = hit(state, args.host, args.port, path, ip)
         if code == 0:  # stale keep-alive connection after an nginx reload; browsers retry once
@@ -59,6 +60,7 @@ def legit_worker(args, ip, stop_at, t0, stats):
         stats.add("legit", int(time.time() - t0), code)
         time.sleep(random.uniform(2.0, 5.0))
 
+        
 
 def attack_worker(args, ips, start_at, stop_at, t0, stats):
     while time.time() < start_at:
