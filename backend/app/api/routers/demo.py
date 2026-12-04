@@ -69,8 +69,53 @@ def get_protection() -> ProtectionResponse:
 
 
 @router.post(
-    "/reset",
-    response_model=ResetResponse,
+    "/replicas/{replica_id}/fail",
+    summary="[LAB] Make a replica's /health return 503",
+    tags=["demo"],
+)
+def replica_fail(replica_id: str) -> dict:
+    """POST /admin/health/fail to the named replica (app1 or app2)."""
+    from fastapi import HTTPException  # noqa: PLC0415
+    _validate_replica_id(replica_id)
+    result = _call_replica_admin(replica_id, "fail")
+    if result is None:
+        raise HTTPException(status_code=502, detail=f"Could not reach {replica_id}")
+    return result
+
+
+@router.post(
+    "/replicas/{replica_id}/recover",
+    summary="[LAB] Make a replica's /health return 200 again",
+    tags=["demo"],
+)
+def replica_recover(replica_id: str) -> dict:
+    """POST /admin/health/recover to the named replica (app1 or app2)."""
+    from fastapi import HTTPException  # noqa: PLC0415
+    _validate_replica_id(replica_id)
+    result = _call_replica_admin(replica_id, "recover")
+    if result is None:
+        raise HTTPException(status_code=502, detail=f"Could not reach {replica_id}")
+    return result
+
+
+def _validate_replica_id(replica_id: str) -> None:
+    from fastapi import HTTPException  # noqa: PLC0415
+    if replica_id not in {"app1", "app2"}:
+        raise HTTPException(status_code=400, detail="replica_id must be app1 or app2")
+
+
+def _call_replica_admin(replica_id: str, action: str) -> dict | None:
+    """POST http://<replica_id>:8000/admin/health/<action> over the compose network."""
+    import httpx  # noqa: PLC0415
+    try:
+        resp = httpx.post(f"http://{replica_id}:8000/admin/health/{action}", timeout=5.0)
+        return resp.json()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@router.post(
+    "/reset",    response_model=ResetResponse,
     summary="[LAB] Roll back all active actions and restore default Nginx rule files",
     tags=["demo"],
 )
@@ -114,6 +159,9 @@ def reset_demo(
         if runner is not None:
             runner.reset()
             runner._sync_upstream_safe(force_reload=True)  # noqa: SLF001
+            # Clear any pending "host not found" retry on the nginx writer.
+            if hasattr(runner._writer, "_pending_reload_since"):  # noqa: SLF001
+                runner._writer._pending_reload_since = None  # noqa: SLF001
             # Attempt to start any containers that may be stopped.
             try:
                 import docker  # noqa: PLC0415

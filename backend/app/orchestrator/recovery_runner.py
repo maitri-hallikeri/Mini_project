@@ -1,30 +1,26 @@
 """
-Recovery runner — health check, restart/reroute, upstream sync, event persistence.
+Recovery runner — health check, restart, DNS-reload-on-restore, event persistence.
 
 Owner: Member 3 (backend core).
 
-Runs as an independent asyncio background task (scheduler._recovery_loop),
-completely decoupled from the pipeline cycle so a slow/dead replica never
-delays detection or mitigation.
+Recovery sequence at FAILURE_THRESHOLD (3) consecutive failures:
+  1. Record UNHEALTHY.
+  2. Attempt restart (Docker SDK).
+     - Success → record RESTARTED; await 2 consecutive healthy checks.
+     - Failure → record RESTART_FAILED; retry every 10 s.
+  3. After 2 consecutive healthy checks following a restart, force ONE safe
+     Nginx reload (nginx -t then reload) so Nginx re-resolves the new
+     container IP, then record RESTORED.
 
-Sequence at FAILURE_THRESHOLD (3) consecutive failures:
-  1. Record UNHEALTHY event.
-  2. Remove replica from routing (write upstream.conf with "down", nginx -t/reload).
-  3. Restart the container (Docker SDK).
-  4. Record RESTARTED or RESTART_FAILED; on failure retry every 10 s.
-  5. After 2 consecutive healthy checks, restore routing (write upstream.conf
-     without "down", nginx -t/reload — also re-resolves the new container IP),
-     record RESTORED.
-
-Guards:
-  - Never remove the last remaining healthy replica (only restart it).
-  - Protection disabled: check and report, no removal/restart/restore.
-  - Upstream reload forced after a successful restart even when file content
-    is unchanged, so Nginx re-resolves the new container IP.
-
-Parallel checks: replicas are probed concurrently via asyncio.to_thread so
-one dead replica (5 s connect timeout, here overridden to 1 s) never delays
-checking the other.
+Key design decisions:
+  - upstream.conf is NEVER written with "down" — a stopped container
+    causes nginx -t to fail because Docker DNS drops it, breaking any
+    reload.  Passive failover (max_fails/fail_timeout/proxy_next_upstream)
+    already handles dead replicas without touching upstream.conf.
+  - The force-reload on RESTORE uses _dirty=True so the writer's safety
+    checks (nginx -t, restore on failure) still apply.
+  - Never restart or stop monitoring the last remaining healthy replica.
+  - Protection disabled: check and report status only.
 """
 
 from __future__ import annotations
@@ -39,14 +35,12 @@ from app.schemas.recovery import RecoveryAction, RecoveryEvent, ReplicaHealth
 
 logger = logging.getLogger(__name__)
 
-# Consecutive healthy checks before a removed replica is restored.
 HEALTHY_TO_RESTORE = 2
-# Seconds between restart retries when the first restart fails.
 RESTART_RETRY_S = 10
 
 
 class RecoveryRunner:
-    """Runs the health-check / restart / reroute cycle."""
+    """Runs the health-check / restart / DNS-re-resolve cycle."""
 
     def __init__(
         self,
@@ -74,14 +68,9 @@ class RecoveryRunner:
 
         # Consecutive-failure counters (reset to 0 on healthy).
         self._failures: dict[str, int] = {}
-        # Consecutive-healthy counters for removed replicas (reset on unhealthy).
+        # Consecutive-healthy streak for replicas that are restarting.
         self._healthy_streak: dict[str, int] = {}
-        # Replicas currently removed from routing.
-        self._removed: set[str] = set()
-        # Replicas whose container was just restarted — force a DNS reload even
-        # if the upstream file content is unchanged (new IP after restart).
-        self._needs_dns_reload: set[str] = set()
-        # Replicas currently being restarted (avoid double-restart).
+        # Replicas currently being restarted (manager fired restart_fn).
         self._restarting: set[str] = set()
 
     # ------------------------------------------------------------------ #
@@ -110,17 +99,13 @@ class RecoveryRunner:
         import concurrent.futures  # noqa: PLC0415
 
         urls = list(self._checker._urls)  # noqa: SLF001
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(urls) or 1) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(len(urls), 1)) as pool:
             futures = {pool.submit(self._probe_one, url, idx): url for idx, url in enumerate(urls)}
-            results = []
-            for f in concurrent.futures.as_completed(futures):
-                results.append(f.result())
-        # Sort by replica_id for determinism.
+            results = [f.result() for f in concurrent.futures.as_completed(futures)]
         results.sort(key=lambda r: r.replica_id)
         return results
 
     def _probe_one(self, url: str, idx: int) -> ReplicaHealth:
-        """Probe one replica URL and return a ReplicaHealth."""
         import time  # noqa: PLC0415
         from urllib.parse import urlparse  # noqa: PLC0415
 
@@ -165,14 +150,14 @@ class RecoveryRunner:
 
         if snap.healthy:
             self._failures[rid] = 0
-            if rid in self._removed:
+            if rid in self._restarting:
                 streak = self._healthy_streak.get(rid, 0) + 1
                 self._healthy_streak[rid] = streak
                 if streak >= HEALTHY_TO_RESTORE and protection_enabled:
-                    self._removed.discard(rid)
+                    self._restarting.discard(rid)
                     self._healthy_streak[rid] = 0
-                    force_reload = rid in self._needs_dns_reload
-                    self._needs_dns_reload.discard(rid)
+                    # Force a Nginx reload so it re-resolves the new container IP.
+                    self._force_dns_reload()
                     event = RecoveryEvent(
                         replica_id=rid,
                         action=RecoveryAction.RESTORE_ROUTING,
@@ -181,14 +166,13 @@ class RecoveryRunner:
                         details={"message": f"Replica {rid!r} restored after {streak} healthy checks."},
                     )
                     await self._emit(event)
-                    self._sync_upstream_safe(force_reload=force_reload)
         else:
             self._healthy_streak[rid] = 0
             count = self._failures.get(rid, 0) + 1
             self._failures[rid] = count
 
-            # Always record UNHEALTHY at threshold.
-            if count == self._manager._failure_threshold and rid not in self._removed:  # noqa: SLF001
+            threshold = self._manager._failure_threshold  # noqa: SLF001
+            if count == threshold and rid not in self._restarting:
                 if not protection_enabled:
                     logger.info(
                         "Replica %s unhealthy (%d failures) but protection disabled.",
@@ -196,74 +180,66 @@ class RecoveryRunner:
                     )
                     return
 
-                # Guard: never remove the last healthy replica.
-                healthy_replicas = set(self._replica_port) - self._removed - {rid}
+                # Guard: never disturb the last healthy replica.
+                healthy_replicas = set(self._replica_port) - self._restarting - {rid}
                 if not healthy_replicas:
-                    logger.warning("Would remove last healthy replica %s — restart only.", rid)
-                    # Still try to restart, but do not remove from routing.
-                    asyncio.create_task(self._restart_task(rid, count, remove=False))
+                    logger.warning(
+                        "Would restart last healthy replica %s — skipping.", rid
+                    )
                     return
 
-                # Emit UNHEALTHY.
+                # Record UNHEALTHY.
                 await self._emit(RecoveryEvent(
                     replica_id=rid,
-                    action=RecoveryAction.RESTART,  # RecoveryAction has no UNHEALTHY; use sentinel
+                    action=RecoveryAction.RESTART,
                     success=False,
                     timestamp=datetime.now(UTC),
                     details={"event": "UNHEALTHY", "consecutive_failures": count},
                 ))
 
-                # Remove from routing first.
-                self._removed.add(rid)
+                # Mark as restarting and attempt restart in background.
+                self._restarting.add(rid)
+                asyncio.create_task(self._restart_task(rid, count))
+
+    async def _restart_task(self, rid: str, count: int) -> None:
+        """Try to restart; on failure retry every RESTART_RETRY_S."""
+        while rid in self._restarting:
+            restarted = False
+            try:
+                restarted = bool(self._manager._restart_fn(rid))  # noqa: SLF001
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Restart of %s failed: %s", rid, exc)
+
+            if restarted:
                 await self._emit(RecoveryEvent(
                     replica_id=rid,
-                    action=RecoveryAction.REMOVE_FROM_ROUTING,
+                    action=RecoveryAction.RESTART,
                     success=True,
                     timestamp=datetime.now(UTC),
                     details={"consecutive_failures": count},
                 ))
-                self._sync_upstream_safe()
-
-                # Restart in a separate task so we don't block the check loop.
-                if rid not in self._restarting:
-                    asyncio.create_task(self._restart_task(rid, count, remove=True))
-
-    async def _restart_task(self, rid: str, count: int, remove: bool) -> None:
-        """Try to restart; on failure retry every RESTART_RETRY_S."""
-        self._restarting.add(rid)
-        try:
-            while rid in self._removed or not remove:
-                restarted = False
-                try:
-                    restarted = bool(self._manager._restart_fn(rid))  # noqa: SLF001
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Restart of %s failed: %s", rid, exc)
-
-                if restarted:
-                    self._needs_dns_reload.add(rid)
-                    await self._emit(RecoveryEvent(
-                        replica_id=rid,
-                        action=RecoveryAction.RESTART,
-                        success=True,
-                        timestamp=datetime.now(UTC),
-                        details={"consecutive_failures": count},
-                    ))
-                    return
-                else:
-                    await self._emit(RecoveryEvent(
-                        replica_id=rid,
-                        action=RecoveryAction.RESTART,
-                        success=False,
-                        timestamp=datetime.now(UTC),
-                        details={"event": "RESTART_FAILED", "consecutive_failures": count},
-                    ))
-                    await asyncio.sleep(RESTART_RETRY_S)
-        finally:
-            self._restarting.discard(rid)
+                return
+            else:
+                await self._emit(RecoveryEvent(
+                    replica_id=rid,
+                    action=RecoveryAction.RESTART,
+                    success=False,
+                    timestamp=datetime.now(UTC),
+                    details={"event": "RESTART_FAILED", "consecutive_failures": count},
+                ))
+                await asyncio.sleep(RESTART_RETRY_S)
 
     # ------------------------------------------------------------------ #
     # Helpers
     # ------------------------------------------------------------------ #
+
+    def _force_dns_reload(self) -> None:
+        """Force a Nginx reload to re-resolve container IPs after a restart."""
+        try:
+            self._writer._dirty = True  # noqa: SLF001
+            self._writer.reload()
+        except Exception:  # noqa: BLE001
+            logger.exception("DNS-re-resolve reload failed")
 
     async def _emit(self, event: RecoveryEvent) -> None:
         try:
@@ -278,19 +254,17 @@ class RecoveryRunner:
             logger.exception("Failed to publish replica_event")
 
     def _sync_upstream_safe(self, force_reload: bool = False) -> None:
-        """Write a valid upstream block and reload Nginx safely."""
+        """Write a valid upstream block WITHOUT 'down' — only used by reset."""
         all_replicas = sorted(self._replica_port)
         lines = ["# Auto-generated upstream routing by CLOUDSHIELD\n", "upstream app {\n"]
         for replica_id in all_replicas:
             port = self._replica_port[replica_id]
-            suffix = " down" if replica_id in self._removed else ""
-            lines.append(f"    server {replica_id}:{port} max_fails=2 fail_timeout=5s{suffix};\n")
+            lines.append(f"    server {replica_id}:{port} max_fails=2 fail_timeout=5s;\n")
         lines.append("}\n")
         content = "".join(lines)
         try:
             self._writer._write_if_changed(self._upstream_path, content)  # noqa: SLF001
             if force_reload:
-                # Force a reload even if content is unchanged (new container IP).
                 self._writer._dirty = True  # noqa: SLF001
             self._writer.reload()
         except Exception:  # noqa: BLE001
@@ -300,19 +274,15 @@ class RecoveryRunner:
         """Clear in-memory recovery state (called by demo/reset)."""
         self._failures.clear()
         self._healthy_streak.clear()
-        self._removed.clear()
-        self._needs_dns_reload.clear()
         self._restarting.clear()
 
     def current_status(self) -> list[dict]:
         """Return a status dict for each known replica (for the API)."""
         result = []
         for rid in sorted(self._replica_port):
-            if rid in self._removed:
-                status = "REMOVED"
-            elif rid in self._restarting:
+            if rid in self._restarting:
                 status = "RESTARTING"
-            elif self._failures.get(rid, 0) >= getattr(self._manager, "_failure_threshold", 3):
+            elif self._failures.get(rid, 0) >= self._manager._failure_threshold:  # noqa: SLF001
                 status = "UNHEALTHY"
             elif self._failures.get(rid, 0) > 0:
                 status = "UNHEALTHY"

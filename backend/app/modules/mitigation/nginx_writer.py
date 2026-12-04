@@ -44,6 +44,10 @@ _IP_MAP_FILENAME = "ip_rate_map.conf"
 _SOFT_BURST = 40
 _STRICT_BURST = 10
 
+# Sentinel raised when nginx -t fails with "host not found in upstream".
+class _HostNotFoundError(Exception):
+    pass
+
 
 class NginxRuleWriter(RuleWriter):
     """
@@ -60,6 +64,10 @@ class NginxRuleWriter(RuleWriter):
         # True when a write_* call changed a file's content since the last
         # successful (or skipped) reload.
         self._dirty = False
+        # When nginx -t fails with "host not found in upstream", we keep the
+        # written files and retry; _pending_reload stores the first-failure
+        # timestamp so we can give up after 5 minutes.
+        self._pending_reload_since: float | None = None
 
     # ------------------------------------------------------------------ #
     # Internal: render + write only when the content differs
@@ -156,22 +164,49 @@ class NginxRuleWriter(RuleWriter):
     def reload(self) -> None:
         """
         Reload Nginx, but ONLY when a rule file changed since the last
-        reload.  When nothing changed the nginx -t / reload cycle is
-        skipped entirely (idle cycles no longer drop connections).
+        reload OR a pending reload is waiting to retry.
+
+        When nothing changed and no pending reload is queued the nginx -t /
+        reload cycle is skipped entirely (idle cycles no longer drop
+        connections).
 
         The actual work lives in ``_perform_reload`` so tests can count
         invocations without a Docker daemon.
         """
-        if not self._dirty:
+        import time  # noqa: PLC0415
+
+        _PENDING_TIMEOUT_S = 300  # give up on retrying after 5 minutes
+
+        if not self._dirty and self._pending_reload_since is None:
             logger.debug("No rule-file changes; skipping nginx -t/reload.")
             return
+
+        # Check if a previous "host not found" retry has expired.
+        if self._pending_reload_since is not None:
+            if time.monotonic() - self._pending_reload_since > _PENDING_TIMEOUT_S:
+                logger.warning("Pending reload timed out after %ds — restoring backups.", _PENDING_TIMEOUT_S)
+                self._pending_reload_since = None
+                self._dirty = False
+                raise RuntimeError("nginx -t pending reload timed out")
+
         try:
             self._perform_reload()
-        finally:
-            # Whether the reload succeeded or the files were restored after
-            # a failed nginx -t, the on-disk state now matches the running
-            # config, so the change marker is cleared either way.
+            # Success — clear both flags.
+            self._pending_reload_since = None
             self._dirty = False
+        except _HostNotFoundError:
+            # Keep the written files, set the pending flag, and return without
+            # marking the action FAILED — the next reload() call will retry.
+            if self._pending_reload_since is None:
+                self._pending_reload_since = time.monotonic()
+            logger.warning(
+                "nginx -t: host not found in upstream — keeping files, will retry on next cycle."
+            )
+            self._dirty = False  # don't loop instantly; wait for next dirty write
+        except Exception:
+            self._pending_reload_since = None
+            self._dirty = False
+            raise
 
     def _perform_reload(self) -> None:
         """
@@ -227,7 +262,12 @@ class NginxRuleWriter(RuleWriter):
             exit_code = result.exit_code
             if exit_code != 0:
                 stderr = (result.output[1] or b"").decode(errors="replace")
-                # Restore backups (content-only copy; no mode/timestamps).
+                if "host not found in upstream" in stderr:
+                    # Do NOT restore backups — keep the written files for retry.
+                    raise _HostNotFoundError(
+                        f"nginx -t: host not found in upstream: {stderr.strip()}"
+                    )
+                # Any other failure: restore backups (content-only copy; no mode/timestamps).
                 for path, bak in backups.items():
                     with open(bak, "rb") as src, open(path, "wb") as dst:
                         dst.write(src.read())

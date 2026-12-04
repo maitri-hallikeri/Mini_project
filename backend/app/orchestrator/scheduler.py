@@ -150,14 +150,27 @@ class PipelineScheduler:
                     import docker  # noqa: PLC0415
                     client = docker.from_env()
                     try:
+                        # all=True finds stopped containers too.
                         containers = client.containers.list(
-                            filters={"label": f"com.docker.compose.service={replica_id}"}
+                            all=True,
+                            filters={"label": f"com.docker.compose.service={replica_id}"},
                         )
                         if not containers:
-                            logger.warning("No container found for replica %s", replica_id)
-                            return False
-                        containers[0].restart(timeout=10)
-                        logger.info("Restarted container for replica %s", replica_id)
+                            # Fallback: look up by container name directly.
+                            try:
+                                container = client.containers.get(replica_id)
+                            except Exception:  # noqa: BLE001
+                                logger.warning("No container found for replica %s", replica_id)
+                                return False
+                        else:
+                            container = containers[0]
+
+                        if container.status != "running":
+                            container.start()
+                            logger.info("Started stopped container for replica %s", replica_id)
+                        else:
+                            container.restart(timeout=5)
+                            logger.info("Restarted running container for replica %s", replica_id)
                         return True
                     finally:
                         client.close()

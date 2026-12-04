@@ -135,34 +135,29 @@ class TestThreeFailures:
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
         payloads = [e[1] for e in bus.events if e[0] == "replica_event"]
-        actions = [p["action"] for p in payloads]
+        # UNHEALTHY event is emitted and app2 is in RESTARTING state.
+        unhealthy = [p for p in payloads if p.get("details", {}).get("event") == "UNHEALTHY"]
+        assert unhealthy, "Expected UNHEALTHY event"
+        assert "app2" in runner._restarting
 
-        # Must have both an UNHEALTHY marker and REMOVE_FROM_ROUTING.
-        assert "REMOVE_FROM_ROUTING" in actions
-        # The UNHEALTHY marker is stored as RESTART action with success=False.
-        unhealthy_markers = [p for p in payloads if p["action"] == "RESTART" and not p["success"]]
-        assert unhealthy_markers or any(p.get("details", {}).get("event") == "UNHEALTHY" for p in payloads)
-
-    def test_upstream_written_after_removal(self) -> None:
+    def test_upstream_not_written_at_failure(self) -> None:
+        """upstream.conf must NOT be written with 'down' — passive failover handles it."""
         runner, bus, writer, _ = _build_runner(failure_threshold=3, restart_success=True)
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
         content = writer._paths.get("/tmp/fake_upstream.conf", "")
-        assert "app2:8000 max_fails=2 fail_timeout=5s down;" in content
-        assert "app1:8000 max_fails=2 fail_timeout=5s;" in content
+        assert "down" not in content
 
     def test_remove_then_restart_sequence(self) -> None:
         runner, bus, writer, _ = _build_runner(failure_threshold=3, restart_success=True)
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
-        assert "app2" in runner._removed
-
+        # After 3 failures, app2 is in RESTARTING state.
+        assert "app2" in runner._restarting
         payloads = [e[1] for e in bus.events if e[0] == "replica_event"]
-        # REMOVE must come before RESTART(success=True) in the event list.
-        remove_idx = next((i for i, p in enumerate(payloads) if p["action"] == "REMOVE_FROM_ROUTING"), None)
-        assert remove_idx is not None
+        assert any(p.get("details", {}).get("event") == "UNHEALTHY" for p in payloads)
 
 
 # ---------------------------------------------------------------------------
@@ -174,18 +169,19 @@ class TestRestore:
         runner, bus, writer, _ = _build_runner(failure_threshold=3, restart_success=False)
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
-        assert "app2" in runner._removed
+        assert "app2" in runner._restarting
 
         asyncio.run(runner._handle_replica(_make_health("app2", True), protection_enabled=True))
-        assert "app2" in runner._removed  # one healthy not enough
+        assert "app2" in runner._restarting  # one healthy not enough
 
         asyncio.run(runner._handle_replica(_make_health("app2", True), protection_enabled=True))
-        assert "app2" not in runner._removed
+        assert "app2" not in runner._restarting
 
         payloads = [e[1] for e in bus.events if e[0] == "replica_event"]
         assert any(p["action"] == "RESTORE_ROUTING" for p in payloads)
 
     def test_upstream_has_no_down_after_restore(self) -> None:
+        """upstream.conf never has 'down' — passive failover handles it."""
         runner, bus, writer, _ = _build_runner(failure_threshold=3, restart_success=False)
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
@@ -194,7 +190,6 @@ class TestRestore:
 
         content = writer._paths.get("/tmp/fake_upstream.conf", "")
         assert "down" not in content
-        assert "app2:8000 max_fails=2 fail_timeout=5s;" in content
 
 
 # ---------------------------------------------------------------------------
@@ -202,25 +197,24 @@ class TestRestore:
 # ---------------------------------------------------------------------------
 
 class TestLastReplicaGuard:
-    def test_last_replica_never_removed(self) -> None:
+    def test_last_replica_never_restarted_on_guard(self) -> None:
         runner, bus, writer, _ = _build_runner(failure_threshold=3, restart_success=False)
-        runner._removed.add("app1")
+        runner._restarting.add("app1")
 
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
-        assert "app2" not in runner._removed
+        assert "app2" not in runner._restarting
 
     def test_no_empty_upstream_written(self) -> None:
         runner, bus, writer, _ = _build_runner(failure_threshold=3, restart_success=False)
-        runner._removed.add("app1")
+        runner._restarting.add("app1")
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
+        # upstream.conf is never written with "down" in the new model.
         content = writer._paths.get("/tmp/fake_upstream.conf", "")
-        # Either nothing was written or the content still has at least one active server.
-        if content:
-            assert "down;" not in content or "app1" in content or "app2" in content
+        assert "down;" not in content
 
 
 # ---------------------------------------------------------------------------
@@ -233,7 +227,7 @@ class TestProtectionDisabled:
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=False))
 
-        assert "app2" not in runner._removed
+        assert "app2" not in runner._restarting
         assert bus.events == []
 
 
@@ -375,9 +369,8 @@ class TestNginxConf:
         assert "fail_timeout=5s" in content
 
     def test_runner_upstream_has_max_fails_and_fail_timeout(self) -> None:
-        """The upstream block written by RecoveryRunner must keep max_fails/fail_timeout."""
+        """The upstream block written by RecoveryRunner._sync_upstream_safe has max_fails/fail_timeout, no 'down'."""
         runner, bus, writer, _ = _build_runner(failure_threshold=3, restart_success=False)
-        runner._removed.add("app2")
         runner._sync_upstream_safe()
 
         content = writer._paths.get("/tmp/fake_upstream.conf", "")

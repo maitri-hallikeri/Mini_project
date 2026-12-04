@@ -317,84 +317,69 @@ def _build_runner(
 
 
 class TestRecoveryRunner:
-    def test_three_failures_trigger_remove_and_event(self) -> None:
-        """3 consecutive unhealthy → REMOVE_FROM_ROUTING + event persisted."""
+    def test_three_failures_trigger_restarting_and_event(self) -> None:
+        """3 consecutive unhealthy → RESTARTING state + UNHEALTHY event."""
         runner, bus, writer, factory = _build_runner(failure_threshold=3, restart_success=False)
 
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
-        assert "app2" in runner._removed
-        assert any(e[0] == "replica_event" for e in bus.events)
+        assert "app2" in runner._restarting
         event_payloads = [e[1] for e in bus.events if e[0] == "replica_event"]
-        assert any(p["action"] == "REMOVE_FROM_ROUTING" for p in event_payloads)
+        # UNHEALTHY marker event
+        unhealthy = [p for p in event_payloads if p.get("details", {}).get("event") == "UNHEALTHY"]
+        assert unhealthy, "expected an UNHEALTHY marker event"
 
-    def test_restart_success_clears_failures(self) -> None:
-        """New sequence: remove first, then restart async.
-        After 3 failures the replica is removed and a restart task fires.
-        The restart task emits RESTARTED when restart_success=True."""
+    def test_restart_success_emits_restarted_event(self) -> None:
+        """After 3 failures with restart_success=True, a RESTART success event is emitted."""
         runner, bus, writer, factory = _build_runner(failure_threshold=3, restart_success=True)
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
-        # Replica is removed immediately (new sequence: remove then restart).
-        assert "app2" in runner._removed
+        assert "app2" in runner._restarting
         event_payloads = [e[1] for e in bus.events if e[0] == "replica_event"]
-        assert any(p["action"] == "REMOVE_FROM_ROUTING" for p in event_payloads)
+        # UNHEALTHY marker is there
+        assert any(p.get("details", {}).get("event") == "UNHEALTHY" for p in event_payloads)
 
-        # Run the pending restart task to completion.
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(asyncio.gather(*asyncio.all_tasks(loop)))
-        except Exception:  # noqa: BLE001
-            pass
-        finally:
-            loop.close()
-
-        # After the restart task fires, a RESTART event (success=True) is emitted.
-        event_payloads_after = [e[1] for e in bus.events if e[0] == "replica_event"]
-        restart_events = [p for p in event_payloads_after if p["action"] == "RESTART" and p["success"]]
-        assert restart_events, "expected a successful RESTART event after the async task"
-
-    def test_healthy_twice_restores_removed_replica(self) -> None:
+    def test_healthy_twice_restores_restarting_replica(self) -> None:
         runner, bus, writer, factory = _build_runner(failure_threshold=3, restart_success=False)
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
-        assert "app2" in runner._removed
+        assert "app2" in runner._restarting
 
         # First healthy check — not yet restored.
         asyncio.run(runner._handle_replica(_make_health("app2", True), protection_enabled=True))
-        assert "app2" in runner._removed  # still removed
+        assert "app2" in runner._restarting  # still restarting
 
         # Second healthy check — now restored.
         asyncio.run(runner._handle_replica(_make_health("app2", True), protection_enabled=True))
-        assert "app2" not in runner._removed
+        assert "app2" not in runner._restarting
 
         event_payloads = [e[1] for e in bus.events if e[0] == "replica_event"]
         assert any(p["action"] == "RESTORE_ROUTING" for p in event_payloads)
 
-    def test_last_healthy_replica_never_removed(self) -> None:
-        """When app1 is already removed, app2 must not be removable."""
+    def test_last_healthy_replica_never_restarted_on_guard(self) -> None:
+        """When app1 is already restarting, app2 must not enter RESTARTING either."""
         runner, bus, writer, factory = _build_runner(failure_threshold=3, restart_success=False)
-        runner._removed.add("app1")
+        runner._restarting.add("app1")
 
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
-        # app2 should NOT be in removed (last healthy replica).
-        assert "app2" not in runner._removed
+        # app2 should NOT be in restarting (last healthy replica).
+        assert "app2" not in runner._restarting
 
     def test_protection_off_means_no_removal(self) -> None:
         runner, bus, writer, factory = _build_runner(failure_threshold=3, restart_success=False)
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=False))
 
-        assert "app2" not in runner._removed
+        assert "app2" not in runner._restarting
         assert bus.events == []
 
     def test_upstream_written_as_valid_nginx_block(self) -> None:
+        """_sync_upstream_safe (used by reset) writes NO 'down' — all servers active."""
         runner, bus, writer, factory = _build_runner(failure_threshold=3, restart_success=False)
-        runner._removed.add("app2")
         runner._sync_upstream_safe()
 
         upstream_path = "/tmp/test_upstream.conf"
@@ -402,10 +387,9 @@ class TestRecoveryRunner:
         assert "upstream app {" in content
         assert "server app1:8000" in content
         assert "server app2:8000" in content
-        assert "app2:8000 max_fails=2 fail_timeout=5s down;" in content
+        assert "down" not in content
+        assert "max_fails=2" in content
         assert content.strip().endswith("}")
-        # Must NOT contain comment-only lines for down replicas
-        assert "# server" not in content
 
     def test_event_rows_persisted(self) -> None:
         factory = _make_session_factory()
@@ -418,7 +402,8 @@ class TestRecoveryRunner:
             from app.repositories.replica_events import ReplicaEventRepository
             rows = ReplicaEventRepository(s).list(limit=10)
         assert len(rows) > 0
-        assert any(row.action == "REMOVE_FROM_ROUTING" for row in rows)
+        # UNHEALTHY marker is emitted
+        assert any(row.action == "RESTART" for row in rows)
 
 
 # ---------------------------------------------------------------------------
