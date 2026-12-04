@@ -1,9 +1,4 @@
-"""
-Repository for incident records.
-
-Owner: Member 3 (backend core).
-TODO(member3): implement add, get, list, update with real query logic.
-"""
+"""Repository for incident records."""
 
 from __future__ import annotations
 
@@ -17,71 +12,48 @@ if TYPE_CHECKING:
 
 
 class IncidentRepository:
-    """
-    CRUD access to the ``incidents`` table.
-
-    Args:
-        db: An open SQLAlchemy ``Session``.
-    """
-
     def __init__(self, db: Session) -> None:
         self._db = db
 
     def add(self, incident: Incident) -> Incident:
-        """
-        Persist a new ``Incident`` ORM row.
-
-        Args:
-            incident: Fully-constructed ``Incident`` ORM object (not Pydantic schema).
-
-        Returns:
-            The same row after the session flush (id populated).
-
-        Raises:
-            NotImplementedError: Until Member 3 implements this method.
-        """
-        raise NotImplementedError("TODO(member3): insert Incident row into incidents table")
+        self._db.add(incident)
+        self._db.commit()
+        self._db.refresh(incident)
+        return incident
 
     def get(self, incident_id: str) -> Incident | None:
-        """
-        Retrieve a single incident by UUID string primary key.
+        return self._db.get(Incident, incident_id)
 
-        Returns:
-            The ``Incident`` ORM row or ``None`` if not found.
+    def get_open(self) -> Incident | None:
+        return (
+            self._db.query(Incident)
+            .filter(Incident.status == "OPEN")
+            .order_by(Incident.started_at.desc())
+            .first()
+        )
 
-        Raises:
-            NotImplementedError: Until Member 3 implements this method.
-        """
-        raise NotImplementedError("TODO(member3): query incidents by id")
-
-    def list(
-        self,
-        status: IncidentStatus | None = None,
-        limit: int = 100,
-    ) -> list[Incident]:
-        """
-        Return incidents, optionally filtered by status.
-
-        Args:
-            status: If given, return only incidents with this status.
-            limit: Maximum number of rows to return.
-
-        Raises:
-            NotImplementedError: Until Member 3 implements this method.
-        """
-        raise NotImplementedError("TODO(member3): list incidents with optional status filter")
+    def list(self, status: IncidentStatus | None = None, limit: int = 100) -> list[Incident]:
+        q = self._db.query(Incident).order_by(Incident.started_at.desc())
+        if status is not None:
+            q = q.filter(Incident.status == status.value)
+        return q.limit(limit).all()
 
     def update(self, incident: Incident) -> Incident:
-        """
-        Persist changes to an existing ``Incident`` ORM row.
+        self._db.add(incident)
+        self._db.commit()
+        self._db.refresh(incident)
+        return incident
 
-        Args:
-            incident: The row (already fetched) with updated fields.
+    def close_all_open(self) -> int:
+        from datetime import UTC, datetime  # noqa: PLC0415
+        rows = self._db.query(Incident).filter(Incident.status == "OPEN").all()
+        now = datetime.now(UTC)
+        for row in rows:
+            row.status = "CLOSED"
+            row.recovered_at = now
+        self._db.commit()
+        return len(rows)
 
-        Returns:
-            The updated row after flush.
-
-        Raises:
-            NotImplementedError: Until Member 3 implements this method.
-        """
-        raise NotImplementedError("TODO(member3): flush updated Incident row")
+    def delete_all(self) -> None:
+        self._db.query(Incident).delete(synchronize_session=False)
+        self._db.commit()

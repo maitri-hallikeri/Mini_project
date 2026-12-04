@@ -109,6 +109,12 @@ class Pipeline:
         self._settings = get_settings()
         self._recovery_runner = recovery_runner
         self._cycle_count = 0
+        from app.orchestrator.incident_tracker import IncidentTracker  # noqa: PLC0415
+        self._incident_tracker = IncidentTracker(
+            session_factory=session_factory,
+            bus=bus,
+            allowlist_fn=lambda ip: self._settings.is_allowlisted(ip),
+        )
 
     # ------------------------------------------------------------------ #
     # Protection switch — toggled by POST /api/v1/demo/protection
@@ -258,9 +264,21 @@ class Pipeline:
             if self._protection_enabled and self._mitigation_ctrl is not None:
                 try:
                     actions = self._mitigation_ctrl.decide(assessment)
-                    self._mitigation_ctrl.apply(actions)
+                    applied = self._mitigation_ctrl.apply(actions)
+                    # Notify incident tracker of each applied action.
+                    for action in applied:
+                        try:
+                            await self._incident_tracker.on_action_applied(action)
+                        except Exception:  # noqa: BLE001
+                            logger.exception("incident on_action_applied error")
                 except Exception:  # noqa: BLE001
                     logger.exception("Mitigation apply error")
+
+            # Incident tracking — after mitigation so mitigated_at is correct.
+            try:
+                await self._incident_tracker.on_assessment(assessment, window_records, window_start)
+            except Exception:  # noqa: BLE001
+                logger.exception("incident on_assessment error")
 
             # Step 8b: calm-window auto-rollback.
             if (
@@ -281,6 +299,11 @@ class Pipeline:
                     # Restore default (empty) rule files and reload Nginx.
                     _restore_default_rules(self._mitigation_ctrl._writer)  # noqa: SLF001
                     logger.info("Restored default Nginx rules after calm period (%d actions).", len(active))
+                    # Close any open incident.
+                    try:
+                        await self._incident_tracker.on_rollback()
+                    except Exception:  # noqa: BLE001
+                        logger.exception("incident on_rollback error")
                 # Always reset the counter so we don't loop.
                 self._consecutive_low = 0
 

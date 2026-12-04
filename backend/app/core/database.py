@@ -100,3 +100,24 @@ def create_all_tables() -> None:
     from app.models.base import Base  # noqa: PLC0415
 
     Base.metadata.create_all(bind=engine)
+    _ensure_incident_columns()
+
+
+def _ensure_incident_columns() -> None:
+    """ADD COLUMN for any new incident columns missing in an old SQLite DB."""
+    from app.models.incident import NEW_COLUMNS  # noqa: PLC0415
+
+    url: str = _settings.DATABASE_URL
+    if not url.startswith("sqlite"):
+        return  # PostgreSQL handles schema via create_all
+    with engine.connect() as conn:
+        result = conn.execute(__import__("sqlalchemy").text("PRAGMA table_info(incidents)"))
+        existing = {row[1] for row in result.fetchall()}
+        for col_name, col_type in NEW_COLUMNS:
+            if col_name not in existing:
+                conn.execute(
+                    __import__("sqlalchemy").text(
+                        f"ALTER TABLE incidents ADD COLUMN {col_name} {col_type}"
+                    )
+                )
+        conn.commit()

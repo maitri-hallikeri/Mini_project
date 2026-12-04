@@ -119,9 +119,10 @@ class TestRunCycle:
         append_lines(log_file, flood_3ip_search())
         asyncio.run(pipeline.run_cycle())
 
-        # One risk_update event, HIGH or CRITICAL, with evidence.
-        assert len(bus.events) == 1
-        event = bus.events[0]
+        # At least one risk_update event (incident_opened may also be present).
+        risk_events = [e for e in bus.events if e["type"] == "risk_update"]
+        assert len(risk_events) == 1
+        event = risk_events[0]
         assert event["type"] == "risk_update"
         payload = event["payload"]
         assert payload["level"] in ("HIGH", "CRITICAL")

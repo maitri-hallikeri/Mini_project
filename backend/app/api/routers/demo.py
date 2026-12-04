@@ -151,6 +151,11 @@ def reset_demo(
                     pass
             _restore_default_rules(ctrl._writer)  # noqa: SLF001
         pipeline._consecutive_low = 0  # noqa: SLF001
+        # Close any open incident.
+        try:
+            pipeline._incident_tracker.close_now()  # noqa: SLF001
+        except Exception:  # noqa: BLE001
+            pass
 
     # Also restore the upstream file, start any stopped containers, and clear
     # the recovery runner's in-memory counters.
@@ -192,6 +197,9 @@ def reset_demo(
         for model_cls in (AuditLog, MitigationActionModel, RiskAssessmentModel, TrafficWindow):
             db.query(model_cls).delete(synchronize_session=False)
             tables_cleared.append(model_cls.__tablename__)
+        from app.models.incident import Incident as IncidentModel  # noqa: PLC0415
+        db.query(IncidentModel).delete(synchronize_session=False)
+        tables_cleared.append(IncidentModel.__tablename__)
         db.commit()
 
     return ResetResponse(reset=True, rolled_back=rolled_back, tables_cleared=tables_cleared)
