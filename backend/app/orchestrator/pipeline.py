@@ -297,9 +297,5 @@ class Pipeline:
                 assessment.score,
             )
 
-        # Steps 9-10: health check every 2nd cycle (non-blocking).
-        if self._recovery_runner is not None and self._cycle_count % 2 == 0:
-            try:
-                await self._recovery_runner.run(self._protection_enabled)
-            except Exception:  # noqa: BLE001
-                logger.exception("Recovery runner error")
+        # Steps 9-11: recovery is handled by the scheduler's dedicated
+        # recovery task (see scheduler._recovery_loop); no call here.

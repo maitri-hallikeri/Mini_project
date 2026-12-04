@@ -80,7 +80,8 @@ class Settings(BaseSettings):
     # Comma-separated list; parsed into a Python list by the validator below.
     # The demo site (testbed/site) listens on port 8000 inside its container.
     REPLICA_URLS: str = "http://app1:8000,http://app2:8000"
-    HEALTH_CHECK_INTERVAL_S: int = Field(default=10, ge=1)
+    HEALTH_CHECK_INTERVAL_S: int = Field(default=2, ge=1)
+    HEALTH_TIMEOUT_S: float = Field(default=1.0, gt=0.0)
     # Consecutive failed health checks before DefaultRecoveryManager
     # attempts a restart (then removes the replica from routing).
     FAILURE_THRESHOLD: int = Field(default=3, ge=1)

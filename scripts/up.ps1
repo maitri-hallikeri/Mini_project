@@ -21,6 +21,13 @@ Write-Host ""
 Push-Location $repoRoot
 
 try {
+    # Truncate the access log so the new session starts clean.
+    $accessLog = Join-Path $repoRoot 'infra\nginx\logs\access.log'
+    if (Test-Path $accessLog) {
+        Clear-Content -Path $accessLog
+        Write-Host "Truncated $accessLog"
+    }
+
     # Build images and start all services detached
     docker compose up --build -d
 

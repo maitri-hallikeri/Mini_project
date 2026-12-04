@@ -330,14 +330,31 @@ class TestRecoveryRunner:
         assert any(p["action"] == "REMOVE_FROM_ROUTING" for p in event_payloads)
 
     def test_restart_success_clears_failures(self) -> None:
+        """New sequence: remove first, then restart async.
+        After 3 failures the replica is removed and a restart task fires.
+        The restart task emits RESTARTED when restart_success=True."""
         runner, bus, writer, factory = _build_runner(failure_threshold=3, restart_success=True)
         for _ in range(3):
             asyncio.run(runner._handle_replica(_make_health("app2", False), protection_enabled=True))
 
-        assert "app2" not in runner._removed  # restart succeeded; not removed
-        assert runner._failures.get("app2", 0) == 0
+        # Replica is removed immediately (new sequence: remove then restart).
+        assert "app2" in runner._removed
         event_payloads = [e[1] for e in bus.events if e[0] == "replica_event"]
-        assert any(p["action"] == "RESTART" for p in event_payloads)
+        assert any(p["action"] == "REMOVE_FROM_ROUTING" for p in event_payloads)
+
+        # Run the pending restart task to completion.
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(asyncio.gather(*asyncio.all_tasks(loop)))
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            loop.close()
+
+        # After the restart task fires, a RESTART event (success=True) is emitted.
+        event_payloads_after = [e[1] for e in bus.events if e[0] == "replica_event"]
+        restart_events = [p for p in event_payloads_after if p["action"] == "RESTART" and p["success"]]
+        assert restart_events, "expected a successful RESTART event after the async task"
 
     def test_healthy_twice_restores_removed_replica(self) -> None:
         runner, bus, writer, factory = _build_runner(failure_threshold=3, restart_success=False)

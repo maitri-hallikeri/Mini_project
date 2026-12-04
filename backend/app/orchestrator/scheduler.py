@@ -55,6 +55,7 @@ class PipelineScheduler:
     def __init__(self) -> None:
         self._settings = get_settings()
         self._task: asyncio.Task | None = None
+        self._recovery_task: asyncio.Task | None = None
         self._running = False
         self._pipeline = None
 
@@ -170,7 +171,10 @@ class PipelineScheduler:
             audit_logger=DbAuditLogger(),
             rule_writer=nginx_writer,
         )
-        health_checker = HttpHealthChecker(replica_urls=settings.replica_url_list)
+        health_checker = HttpHealthChecker(
+            replica_urls=settings.replica_url_list,
+            timeout_s=settings.HEALTH_TIMEOUT_S,
+        )
         recovery_manager = DefaultRecoveryManager(
             failure_threshold=settings.FAILURE_THRESHOLD,
             restart_fn=_make_docker_restart_fn(),
@@ -205,6 +209,7 @@ class PipelineScheduler:
         )
 
         self._recovery_runner = recovery_runner
+        self._recovery_task: asyncio.Task | None = None
 
         self._pipeline = Pipeline(
             log_source=log_source,
@@ -226,6 +231,9 @@ class PipelineScheduler:
 
         self._running = True
         self._task = asyncio.create_task(self._loop(), name="pipeline-scheduler")
+        self._recovery_task = asyncio.create_task(
+            self._recovery_loop(), name="recovery-scheduler"
+        )
         logger.info(
             "PipelineScheduler started (tick=%ds, window=%ds, log=%s).",
             TICK_SECONDS,
@@ -234,14 +242,15 @@ class PipelineScheduler:
         )
 
     async def stop(self) -> None:
-        """Cancel the background loop and wait for it to exit."""
+        """Cancel the background loops and wait for them to exit."""
         self._running = False
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+        for task in (self._task, self._recovery_task):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
         logger.info("PipelineScheduler stopped.")
 
     async def _loop(self) -> None:
@@ -252,3 +261,17 @@ class PipelineScheduler:
             except Exception:  # noqa: BLE001
                 logger.exception("Pipeline cycle error")
             await asyncio.sleep(TICK_SECONDS)
+
+    async def _recovery_loop(self) -> None:
+        """Check health and run recovery every HEALTH_CHECK_INTERVAL_S; never dies."""
+        while self._running:
+            try:
+                enabled = (
+                    self._pipeline.protection_enabled
+                    if self._pipeline is not None
+                    else True
+                )
+                await self._recovery_runner.run(enabled)
+            except Exception:  # noqa: BLE001
+                logger.exception("Recovery loop error")
+            await asyncio.sleep(self._settings.HEALTH_CHECK_INTERVAL_S)

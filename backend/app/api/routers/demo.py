@@ -7,11 +7,15 @@ POST /api/v1/demo/reset       rolls back every active action and restores defaul
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db_session
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -102,6 +106,33 @@ def reset_demo(
                     pass
             _restore_default_rules(ctrl._writer)  # noqa: SLF001
         pipeline._consecutive_low = 0  # noqa: SLF001
+
+    # Also restore the upstream file, start any stopped containers, and clear
+    # the recovery runner's in-memory counters.
+    if _scheduler_instance is not None and hasattr(_scheduler_instance, "_recovery_runner"):
+        runner = _scheduler_instance._recovery_runner  # noqa: SLF001
+        if runner is not None:
+            runner.reset()
+            runner._sync_upstream_safe(force_reload=True)  # noqa: SLF001
+            # Attempt to start any containers that may be stopped.
+            try:
+                import docker  # noqa: PLC0415
+                client = docker.from_env()
+                for rid in runner._replica_port:  # noqa: SLF001
+                    try:
+                        containers = client.containers.list(
+                            all=True,
+                            filters={"label": f"com.docker.compose.service={rid}"},
+                        )
+                        for container in containers:
+                            if container.status != "running":
+                                container.start()
+                                logger.info("Started stopped container %s", rid)
+                    except Exception:  # noqa: BLE001
+                        pass
+                client.close()
+            except Exception:  # noqa: BLE001
+                logger.debug("Could not start containers via Docker SDK (not critical)")
 
     tables_cleared: list[str] = []
     if clear_history:

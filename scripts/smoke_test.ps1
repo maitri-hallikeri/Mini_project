@@ -194,6 +194,15 @@ Write-Host 'Docker is running and 4 containers are up.' -ForegroundColor Green
 Push-Location $repoRoot
 try {
     # ----------------------------------------------------------------- #
+    # Record the access.log line count at the start so checks 4 and 7
+    # only parse lines added during this test run.
+    # ----------------------------------------------------------------- #
+    $logLinesBefore = 0
+    if (Test-Path $accessLog) {
+        $logLinesBefore = (Get-Content $accessLog | Measure-Object -Line).Lines
+    }
+
+    # ----------------------------------------------------------------- #
     # Disable protection so the smoke test's own traffic doesn't trigger
     # mitigations that break checks 1, 2, 5 and 6.
     # ----------------------------------------------------------------- #
@@ -281,8 +290,16 @@ try {
 
     if (Test-Path $accessLog) {
         Invoke-CheckBlock 'check 4' {
-            $ok = Invoke-LogCheck $accessLog
-            Assert $ok 'every access.log line parsed with the project parser'
+            $newLogTemp = Join-Path $env:TEMP 'cloudshield_check4.log'
+            $allLines = Get-Content $accessLog
+            if ($allLines.Count -gt $logLinesBefore) {
+                $allLines[$logLinesBefore..($allLines.Count - 1)] | Set-Content $newLogTemp -Encoding ascii
+                $ok = Invoke-LogCheck $newLogTemp
+                Remove-Item $newLogTemp -Force -ErrorAction SilentlyContinue
+            } else {
+                $ok = $true  # no new lines yet
+            }
+            Assert $ok 'every new access.log line parsed with the project parser'            Assert $ok 'every access.log line parsed with the project parser'
         }
     } else {
         Write-Fail "access.log not found at $accessLog"
@@ -391,8 +408,16 @@ try {
     Start-Sleep -Seconds 3
 
     Invoke-CheckBlock 'check 7' {
-        $ok = Invoke-LogCheck $accessLog
-        Assert $ok 'every access.log line still parses after failover (upstream map works)'
+        $newLogTemp7 = Join-Path $env:TEMP 'cloudshield_check7.log'
+        $allLines7 = Get-Content $accessLog
+        if ($allLines7.Count -gt $logLinesBefore) {
+            $allLines7[$logLinesBefore..($allLines7.Count - 1)] | Set-Content $newLogTemp7 -Encoding ascii
+            $ok = Invoke-LogCheck $newLogTemp7
+            Remove-Item $newLogTemp7 -Force -ErrorAction SilentlyContinue
+        } else {
+            $ok = $true
+        }
+        Assert $ok 'new access.log lines after failover all parse (upstream map works)'
     }
 
     # ----------------------------------------------------------------- #

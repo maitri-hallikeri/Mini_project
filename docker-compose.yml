@@ -91,7 +91,8 @@ services:
       NGINX_RATE_LIMITS_PATH: /etc/nginx/dynamic/rate_limits.conf
       NGINX_UPSTREAM_PATH: /etc/nginx/dynamic/upstream.conf
       REPLICA_URLS: http://app1:8000,http://app2:8000
-      HEALTH_CHECK_INTERVAL_S: "10"
+      HEALTH_CHECK_INTERVAL_S: "2"
+      HEALTH_TIMEOUT_S: "1.0"
       FAILURE_THRESHOLD: "3"
       MITIGATION_DEFAULT_TTL_S: "300"
       RISK_MEDIUM_MIN: "30"
