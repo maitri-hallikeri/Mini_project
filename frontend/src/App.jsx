@@ -3,6 +3,9 @@ import {
   LineChart, Line, AreaChart, Area, XAxis, YAxis,
   CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine
 } from 'recharts'
+import {
+  Activity, FileText, TrendingUp, Search, Ban, ServerCog, BarChart3
+} from 'lucide-react'
 import './App.css'
 
 // ─── constants ───────────────────────────────────────────────────────────────
@@ -11,11 +14,9 @@ const POLL_MS = 2000
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-/** Parse a timestamp string, treating strings without a timezone as UTC. */
 function parseUTC(t) {
   if (!t) return null
   const s = String(t)
-  // If it ends with Z or +HH:MM it already has timezone info; otherwise append Z.
   return new Date(/Z$|[+-]\d{2}:\d{2}$/.test(s) ? s : s + 'Z')
 }
 
@@ -70,6 +71,53 @@ function Toast({ msg, onDone }) {
   return <div className="toast">{msg}</div>
 }
 
+// ─── count-up animation hook (no library) ────────────────────────────────────
+function useCountUp(target, duration = 500) {
+  const [display, setDisplay] = useState(target)
+  const prevRef = useRef(target)
+
+  useEffect(() => {
+    if (prevRef.current === target) return
+    const from = prevRef.current
+    const start = performance.now()
+    let raf
+
+    const tick = (now) => {
+      const elapsed = now - start
+      if (elapsed >= duration) {
+        setDisplay(target)
+        prevRef.current = target
+        return
+      }
+      const t = elapsed / duration
+      const eased = 1 - (1 - t) * (1 - t)  // ease-out quad
+      setDisplay(from + (target - from) * eased)
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [target, duration])
+
+  return display
+}
+
+// ─── AnimatedNumber component ────────────────────────────────────────────────
+function AnimatedNumber({ value, format = (v) => v }) {
+  const animated = useCountUp(value)
+  return <>{format(animated)}</>
+}
+
+// ─── chart animation hook: animate only on first render ─────────────────────
+function useFirstRender() {
+  const [animate, setAnimate] = useState(true)
+  const timerRef = useRef(null)
+  useEffect(() => {
+    timerRef.current = setTimeout(() => setAnimate(false), 1500)
+    return () => { if (timerRef.current) clearTimeout(timerRef.current) }
+  }, [])
+  return animate
+}
+
 // ─── fetching ────────────────────────────────────────────────────────────────
 async function apiFetch(path) {
   const r = await fetch(`${API}${path}`)
@@ -95,6 +143,7 @@ function usePolling() {
     incidents: [], metrics: null, protection: null,
   })
   const [unreachable, setUnreachable] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const lastGood = useRef({})
 
   const poll = useCallback(async () => {
@@ -126,6 +175,7 @@ function usePolling() {
       }
     })
     setUnreachable(!anyOk)
+    setLoaded(true)
     setData(prev => ({ ...prev, ...next }))
   }, [])
 
@@ -135,7 +185,7 @@ function usePolling() {
     return () => clearInterval(id)
   }, [poll])
 
-  return { data, unreachable, refresh: poll }
+  return { data, unreachable, loaded, refresh: poll }
 }
 
 // ─── derived status ───────────────────────────────────────────────────────────
@@ -150,9 +200,22 @@ function systemStatus(data) {
 
 // ─── main app ─────────────────────────────────────────────────────────────────
 export default function App() {
-  const { data, unreachable, refresh } = usePolling()
+  const { data, unreachable, loaded, refresh } = usePolling()
   const [toast, setToast] = useState(null)
   const [busy, setBusy] = useState({})
+  const [presenter, setPresenter] = useState(false)
+  const animateChart = useFirstRender()
+
+  // Toggle presenter mode with key P
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'p' || e.key === 'P') {
+        setPresenter(p => !p)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const act = useCallback(async (key, fn, msg) => {
     setBusy(b => ({ ...b, [key]: true }))
@@ -169,30 +232,44 @@ export default function App() {
 
   const protEnabled = data.protection?.protection_enabled ?? true
   const sysStatus = systemStatus(data)
+  const activeMitigations = (data.mitigations || []).filter(m => m.status === 'ACTIVE').length
+
+  const statusClass = sysStatus === 'ATTACK IN PROGRESS' ? 'status-attack'
+    : sysStatus === 'NORMAL' ? 'status-normal' : ''
 
   return (
-    <div className="app">
+    <div className={`app ${presenter ? 'presenter-mode' : ''}`}>
       {/* ── header ── */}
       <header className="navbar">
         <div className="logo">CLOUDSHIELD</div>
         <div className="header-controls">
-          <span className={`conn-dot ${unreachable ? 'conn-bad' : 'conn-ok'}`} title={unreachable ? 'Backend unreachable' : 'Connected'} />
+          <span className={`conn-dot ${unreachable ? 'conn-bad' : 'conn-ok'}`}
+            title={unreachable ? 'Backend unreachable' : 'Connected'} />
           <button
-            className={`btn-toggle ${protEnabled ? 'btn-on' : 'btn-off'}`}
-            disabled={!!busy.prot}
-            onClick={() => act('prot', () => apiPost('/demo/protection', { enabled: !protEnabled }), `Protection ${!protEnabled ? 'ON' : 'OFF'}`)}
+            className="btn-presenter"
+            onClick={() => setPresenter(p => !p)}
+            title="Toggle presenter mode (key P)"
           >
-            {busy.prot ? '…' : `Protection ${protEnabled ? 'ON' : 'OFF'}`}
+            Presenter
           </button>
-          <button className="btn-action" disabled={!!busy.reset} onClick={() => act('reset', () => apiPost('/demo/reset?clear_history=true'), 'Demo reset')}>
-            {busy.reset ? '…' : 'Reset demo'}
-          </button>
-          <button className="btn-warn" disabled={!!busy.fail1} onClick={() => act('fail1', () => apiPost('/demo/replicas/app1/fail'), 'app1 fail triggered')}>
-            {busy.fail1 ? '…' : 'Fail app1'}
-          </button>
-          <button className="btn-action" disabled={!!busy.rec1} onClick={() => act('rec1', () => apiPost('/demo/replicas/app1/recover'), 'app1 recovery triggered')}>
-            {busy.rec1 ? '…' : 'Recover app1'}
-          </button>
+          <div className="demo-controls">
+            <button
+              className={`btn-toggle ${protEnabled ? 'btn-on' : 'btn-off'}`}
+              disabled={!!busy.prot}
+              onClick={() => act('prot', () => apiPost('/demo/protection', { enabled: !protEnabled }), `Protection ${!protEnabled ? 'ON' : 'OFF'}`)}
+            >
+              {busy.prot ? '…' : `Protection ${protEnabled ? 'ON' : 'OFF'}`}
+            </button>
+            <button className="btn-action" disabled={!!busy.reset} onClick={() => act('reset', () => apiPost('/demo/reset?clear_history=true'), 'Demo reset')}>
+              {busy.reset ? '…' : 'Reset demo'}
+            </button>
+            <button className="btn-warn" disabled={!!busy.fail1} onClick={() => act('fail1', () => apiPost('/demo/replicas/app1/fail'), 'app1 fail triggered')}>
+              {busy.fail1 ? '…' : 'Fail app1'}
+            </button>
+            <button className="btn-action" disabled={!!busy.rec1} onClick={() => act('rec1', () => apiPost('/demo/replicas/app1/recover'), 'app1 recovery triggered')}>
+              {busy.rec1 ? '…' : 'Recover app1'}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -202,66 +279,90 @@ export default function App() {
       {toast && <Toast msg={toast} onDone={() => setToast(null)} />}
 
       <main className="dashboard">
-        {/* ── status strip ── */}
-        <section className="overview-cards">
-          <StatusCard title="System Status" value={sysStatus}
-            color={sysStatus === 'NORMAL' ? '#4ade80' : sysStatus === 'DEGRADED' ? '#fbbf24' : '#ef4444'} />
-          <div className="card">
-            <h3>Current Risk</h3>
-            <div className="card-row">
-              <Badge label={data.risk?.level || 'No data'} color={levelColor(data.risk?.level)} />
-              <span className="card-big">{fmt.score(data.risk?.score)}</span>
+        {!loaded ? (
+          /* ── shimmer skeleton while first data loads ── */
+          <div className="skeleton-grid">
+            <div className="skeleton" style={{ height: 80 }} />
+            <div className="skeleton" style={{ height: 260 }} />
+            <div className="skeleton" style={{ height: 180 }} />
+          </div>
+        ) : (
+          <>
+            {/* ── status strip ── */}
+            <section className="overview-cards panel-enter" style={{ '--stagger': 0 }}>
+              <div className="card">
+                <h3>System Status</h3>
+                <h2 className={`card-big ${statusClass}`}>{sysStatus}</h2>
+              </div>
+              <div className="card">
+                <h3>Current Risk</h3>
+                <div className="card-row">
+                  <Badge label={data.risk?.level || 'No data'} color={levelColor(data.risk?.level)} />
+                  <span className="card-big">
+                    <AnimatedNumber value={data.risk?.score ?? 0} format={(v) => v.toFixed(1)} />
+                  </span>
+                </div>
+                <div className="card-sub">{data.risk?.scenario || '-'}</div>
+              </div>
+              <div className="card">
+                <h3>Active Mitigations</h3>
+                <h2 className="card-big">
+                  <AnimatedNumber value={activeMitigations} format={(v) => String(Math.round(v))} />
+                </h2>
+              </div>
+              <div className="card">
+                <h3>Replicas Healthy</h3>
+                <h2 className="card-big">
+                  <AnimatedNumber
+                    value={(data.replicas || []).filter(r => r.status === 'HEALTHY').length}
+                    format={(v) => `${Math.round(v)} / ${(data.replicas || []).length || 2}`}
+                  />
+                </h2>
+              </div>
+            </section>
+
+            {/* ── two-column main area ── */}
+            <div className="main-grid">
+              <div className="col-left">
+                <div className="panel-enter" style={{ '--stagger': 1 }}>
+                  <TrafficChart windows={data.traffic || []} mitigations={data.mitigations || []} animate={animateChart} />
+                </div>
+                <div className="panel-enter" style={{ '--stagger': 2 }}>
+                  <RiskTimeline history={data.riskHistory || []} animate={animateChart} />
+                </div>
+                <div className="panel-enter" style={{ '--stagger': 3 }}>
+                  <EvidencePanel risk={data.risk} />
+                </div>
+              </div>
+              <div className="col-right">
+                <div className="panel-enter" style={{ '--stagger': 4 }}>
+                  <IncidentPanel incidents={data.incidents || []} />
+                </div>
+                <div className="panel-enter" style={{ '--stagger': 5 }}>
+                  <MetricsCards metrics={data.metrics} />
+                </div>
+                <div className="panel-enter" style={{ '--stagger': 6 }}>
+                  <RecoveryPanel replicas={data.replicas || []} events={data.replicaEvents || []} />
+                </div>
+              </div>
             </div>
-            <div className="card-sub">{data.risk?.scenario || '-'}</div>
-          </div>
-          <div className="card">
-            <h3>Active Mitigations</h3>
-            <h2 className="card-big">{(data.mitigations || []).filter(m => m.status === 'ACTIVE').length}</h2>
-          </div>
-          <div className="card">
-            <h3>Replicas Healthy</h3>
-            <h2 className="card-big">
-              {(data.replicas || []).filter(r => r.status === 'HEALTHY').length} / {(data.replicas || []).length || 2}
-            </h2>
-          </div>
-        </section>
 
-        {/* ── two-column main area ── */}
-        <div className="main-grid">
-          {/* left column */}
-          <div className="col-left">
-            <TrafficChart windows={data.traffic || []} mitigations={data.mitigations || []} />
-            <RiskTimeline history={data.riskHistory || []} />
-            <EvidencePanel risk={data.risk} />
-          </div>
-          {/* right column */}
-          <div className="col-right">
-            <IncidentPanel incidents={data.incidents || []} />
-            <MetricsCards metrics={data.metrics} />
-            <RecoveryPanel replicas={data.replicas || []} events={data.replicaEvents || []} />
-          </div>
-        </div>
-
-        {/* ── full-width mitigations table ── */}
-        <MitigationsTable mitigations={data.mitigations || []} />
+            {/* ── full-width mitigations table ── */}
+            <div className="panel-enter" style={{ '--stagger': 7 }}>
+              <MitigationsTable mitigations={data.mitigations || []} />
+            </div>
+          </>
+        )}
       </main>
     </div>
   )
 }
 
 // ─── status card ─────────────────────────────────────────────────────────────
-function StatusCard({ title, value, color }) {
-  return (
-    <div className="card">
-      <h3>{title}</h3>
-      <h2 style={{ color: color || '#e2e8f0' }}>{value || '-'}</h2>
-    </div>
-  )
-}
+// (inline in App above)
 
 // ─── traffic chart ───────────────────────────────────────────────────────────
-function TrafficChart({ windows, mitigations }) {
-  // Sort ascending by window_start so the chart reads left=oldest, right=newest.
+function TrafficChart({ windows, mitigations, animate }) {
   const sorted = [...windows].sort((a, b) => {
     const da = parseUTC(a.window_start), db = parseUTC(b.window_start)
     if (!da || !db) return 0
@@ -275,7 +376,6 @@ function TrafficChart({ windows, mitigations }) {
     latency: w.avg_latency_ms != null ? +w.avg_latency_ms.toFixed(1) : null,
   }))
 
-  // Find the timestamp when the first ACTIVE mitigation was created
   const firstMit = mitigations
     .filter(m => m.status === 'ACTIVE' && m.created_at)
     .sort((a, b) => (parseUTC(a.created_at)?.getTime() ?? 0) - (parseUTC(b.created_at)?.getTime() ?? 0))[0]
@@ -285,14 +385,14 @@ function TrafficChart({ windows, mitigations }) {
     <section className="panel">
       <div className="section-heading">
         <div>
-          <h2>Traffic — Requests &amp; Blocked Rate</h2>
+          <h2><TrendingUp size={16} className="section-icon" /> Traffic — Requests &amp; Blocked Rate</h2>
           <p>Last {data.length} windows · req/s and blocked req/s (4xx × rps)</p>
         </div>
       </div>
       {data.length === 0 ? (
         <div className="empty-state">No traffic data yet</div>
       ) : (
-        <ResponsiveContainer width="100%" height={220}>
+        <ResponsiveContainer width="100%" height={240}>
           <LineChart data={data} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#263247" />
             <XAxis dataKey="t" tick={{ fill: '#64748b', fontSize: 11 }} />
@@ -301,11 +401,15 @@ function TrafficChart({ windows, mitigations }) {
             <Tooltip contentStyle={{ background: '#111827', border: '1px solid #263247', color: '#e2e8f0' }} />
             <Legend wrapperStyle={{ color: '#94a3b8', fontSize: 12 }} />
             {mitLabel && (
-              <ReferenceLine yAxisId="left" x={mitLabel} stroke="#f97316" strokeDasharray="4 2" label={{ value: 'Mitigated', fill: '#f97316', fontSize: 10 }} />
+              <ReferenceLine yAxisId="left" x={mitLabel} stroke="#f97316" strokeDasharray="4 2"
+                label={{ value: 'Mitigated', fill: '#f97316', fontSize: 10 }} />
             )}
-            <Line yAxisId="left" type="monotone" dataKey="rps" name="req/s" stroke="#38bdf8" dot={false} strokeWidth={2} />
-            <Line yAxisId="left" type="monotone" dataKey="blocked" name="blocked/s" stroke="#ef4444" dot={false} strokeWidth={2} />
-            <Line yAxisId="right" type="monotone" dataKey="latency" name="latency ms" stroke="#a78bfa" dot={false} strokeWidth={1} strokeDasharray="3 2" />
+            <Line yAxisId="left" type="monotone" dataKey="rps" name="req/s"
+              stroke="#38bdf8" dot={false} strokeWidth={2} isAnimationActive={animate} />
+            <Line yAxisId="left" type="monotone" dataKey="blocked" name="blocked/s"
+              stroke="#ef4444" dot={false} strokeWidth={2} isAnimationActive={animate} />
+            <Line yAxisId="right" type="monotone" dataKey="latency" name="latency ms"
+              stroke="#a78bfa" dot={false} strokeWidth={1} strokeDasharray="3 2" isAnimationActive={animate} />
           </LineChart>
         </ResponsiveContainer>
       )}
@@ -319,24 +423,21 @@ function RiskCustomDot({ cx, cy, payload }) {
   return <circle cx={cx} cy={cy} r={4} fill={levelColor(payload?.level)} stroke="none" />
 }
 
-function RiskTimeline({ history }) {
+function RiskTimeline({ history, animate }) {
   const data = [...history].reverse().map(r => ({
     t: fmt.ts(r.window_start),
     score: r.score != null ? +r.score.toFixed(1) : 0,
     level: r.level,
-    fill: levelColor(r.level),
   }))
-
-  const CustomDot = RiskCustomDot
 
   return (
     <section className="panel">
-      <h2>Risk Timeline</h2>
+      <h2><Activity size={16} className="section-icon" /> Risk Timeline</h2>
       <p className="section-sub">Last {data.length} windows · coloured by risk level</p>
       {data.length === 0 ? (
         <div className="empty-state">No risk history yet</div>
       ) : (
-        <ResponsiveContainer width="100%" height={160}>
+        <ResponsiveContainer width="100%" height={180}>
           <AreaChart data={data} margin={{ top: 8, right: 20, left: 0, bottom: 0 }}>
             <defs>
               <linearGradient id="scoreGrad" x1="0" y1="0" x2="0" y2="1">
@@ -349,7 +450,8 @@ function RiskTimeline({ history }) {
             <YAxis domain={[0, 100]} tick={{ fill: '#64748b', fontSize: 11 }} />
             <Tooltip contentStyle={{ background: '#111827', border: '1px solid #263247', color: '#e2e8f0' }}
               formatter={(v, _n, props) => [v, `Score (${props?.payload?.level ?? ''})`]} />
-            <Area type="monotone" dataKey="score" stroke="#38bdf8" fill="url(#scoreGrad)" dot={<CustomDot />} />
+            <Area type="monotone" dataKey="score" stroke="#38bdf8" fill="url(#scoreGrad)"
+              dot={<RiskCustomDot />} isAnimationActive={animate} />
           </AreaChart>
         </ResponsiveContainer>
       )}
@@ -359,47 +461,48 @@ function RiskTimeline({ history }) {
 
 // ─── evidence panel ───────────────────────────────────────────────────────────
 function EvidencePanel({ risk }) {
-  if (!risk) return (
-    <section className="panel">
-      <h2>Evidence — Why This Score</h2>
-      <div className="empty-state">No current assessment</div>
-    </section>
-  )
-  const triggered = (risk.signals || []).filter(s => s.triggered)
-  const others = (risk.signals || []).filter(s => !s.triggered)
-
   return (
     <section className="panel">
-      <h2>Evidence — Why This Score</h2>
-      <div className="evidence-meta">
-        <span>Detectors: {(risk.detectors_used || []).join(', ') || '-'}</span>
-      </div>
-      {triggered.length === 0 && <div className="empty-state">No signals triggered</div>}
-      {triggered.length > 0 && (
+      <h2><Search size={16} className="section-icon" /> Evidence — Why This Score</h2>
+      {!risk ? (
+        <div className="empty-state">No current assessment</div>
+      ) : (
         <>
-          <div className="evidence-label">Triggered signals</div>
-          {triggered.map((s, i) => (
-            <SignalRow key={i} s={s} />
-          ))}
+          <div className="evidence-meta">
+            <span>Detectors: {(risk.detectors_used || []).join(', ') || '-'}</span>
+          </div>
+          {((risk.signals || []).filter(s => s.triggered)).length === 0 && (
+            <div className="empty-state">No signals triggered</div>
+          )}
+          {(risk.signals || []).filter(s => s.triggered).length > 0 && (
+            <>
+              <div className="evidence-label">Triggered signals</div>
+              {(risk.signals || []).filter(s => s.triggered).map((s, i) => (
+                <SignalRow key={i} s={s} />
+              ))}
+            </>
+          )}
+          {(risk.signals || []).filter(s => !s.triggered).length > 0 && (
+            <>
+              <div className="evidence-label dim">Other signals (not triggered)</div>
+              {(risk.signals || []).filter(s => !s.triggered).map((s, i) => (
+                <SignalRow key={i} s={s} dim />
+              ))}
+            </>
+          )}
+          {(risk.offending_ips || []).length > 0 && (
+            <div className="chip-row">
+              <span className="chip-label">IPs:</span>
+              {risk.offending_ips.map(ip => <span key={ip} className="chip chip-red">{ip}</span>)}
+            </div>
+          )}
+          {(risk.offending_endpoints || []).length > 0 && (
+            <div className="chip-row">
+              <span className="chip-label">Endpoints:</span>
+              {risk.offending_endpoints.map(ep => <span key={ep} className="chip chip-orange">{ep}</span>)}
+            </div>
+          )}
         </>
-      )}
-      {others.length > 0 && (
-        <>
-          <div className="evidence-label dim">Other signals (not triggered)</div>
-          {others.map((s, i) => <SignalRow key={i} s={s} dim />)}
-        </>
-      )}
-      {(risk.offending_ips || []).length > 0 && (
-        <div className="chip-row">
-          <span className="chip-label">IPs:</span>
-          {risk.offending_ips.map(ip => <span key={ip} className="chip chip-red">{ip}</span>)}
-        </div>
-      )}
-      {(risk.offending_endpoints || []).length > 0 && (
-        <div className="chip-row">
-          <span className="chip-label">Endpoints:</span>
-          {risk.offending_endpoints.map(ep => <span key={ep} className="chip chip-orange">{ep}</span>)}
-        </div>
       )}
     </section>
   )
@@ -427,7 +530,12 @@ function MitigationsTable({ mitigations }) {
   })
   return (
     <section className="panel mit-table-section">
-      <div className="section-heading"><div><h2>Mitigations</h2><p>ACTIVE actions first</p></div></div>
+      <div className="section-heading">
+        <div>
+          <h2><Ban size={16} className="section-icon" /> Mitigations</h2>
+          <p>ACTIVE actions first</p>
+        </div>
+      </div>
       <div className="table-container">
         <table>
           <thead>
@@ -486,7 +594,7 @@ function RecoveryPanel({ replicas, events }) {
 
   return (
     <section className="panel">
-      <h2>Replica Recovery</h2>
+      <h2><ServerCog size={16} className="section-icon" /> Replica Recovery</h2>
       {replicas.length === 0 ? (
         <div className="empty-state">No replica data</div>
       ) : (
@@ -526,14 +634,10 @@ function IncidentPanel({ incidents }) {
 
   return (
     <section className="panel">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <h2>Incident</h2>
+      <div className="panel-title-row">
+        <h2><FileText size={16} className="section-icon" /> Incident</h2>
         {latestId && (
-          <a
-            href={`${API}/incidents/latest/report.pdf`}
-            download
-            style={{ fontSize: 12, color: '#38bdf8', textDecoration: 'none', border: '1px solid #38bdf844', borderRadius: 4, padding: '2px 8px' }}
-          >
+          <a className="pdf-link" href={`${API}/incidents/latest/report.pdf`} download>
             Download PDF report
           </a>
         )}
@@ -552,11 +656,7 @@ function IncidentPanel({ incidents }) {
                   <Badge label={inc.peak_risk_level} color={levelColor(inc.peak_risk_level)} />
                   <span>{fmt.ts(inc.started_at)}</span>
                   <span className="dim">{inc.scenario || '-'}</span>
-                  <a
-                    href={`${API}/incidents/${inc.id}/report.pdf`}
-                    download
-                    style={{ fontSize: 11, color: '#38bdf8', textDecoration: 'none', marginLeft: 4 }}
-                  >PDF</a>
+                  <a className="pdf-link-sm" href={`${API}/incidents/${inc.id}/report.pdf`} download>PDF</a>
                 </div>
               ))}
             </>
@@ -615,7 +715,7 @@ function MetricsCards({ metrics }) {
   ]
   return (
     <section className="panel">
-      <h2>Metrics</h2>
+      <h2><BarChart3 size={16} className="section-icon" /> Metrics</h2>
       <div className="metrics-grid">
         {cards.map(c => (
           <div key={c.label} className="metric-card">
