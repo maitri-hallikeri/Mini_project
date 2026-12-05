@@ -150,7 +150,7 @@
   padding: 100px 32px 60px;
   position: relative;
 }
-.hero-left { display: flex; flex-direction: column; gap: 18px; }
+.hero-left { display: flex; flex-direction: column; gap: 18px; z-index: 1; }
 .hero-title {
   font-size: clamp(48px, 7vw, 84px);
   font-weight: 800;
@@ -171,7 +171,94 @@
   line-height: 1.55;
 }
 .hero-buttons { display: flex; gap: 14px; margin-top: 10px; }
-.hero-right { min-height: 400px; }  /* mesh network added later */
+.hero-right {
+  min-height: 400px;
+  position: relative;
+  /* Radial gradient mask so the mesh bleeds softly, no hard edges */
+  -webkit-mask-image: radial-gradient(ellipse 90% 85% at 50% 45%, #000 55%, transparent 100%);
+  mask-image: radial-gradient(ellipse 90% 85% at 50% 45%, #000 55%, transparent 100%);
+}
+.hero-right canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* faint copy of the mesh behind the whole hero */
+.hero-mesh-back {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.12;
+  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 55% 50%, #000 30%, transparent 95%);
+  mask-image: radial-gradient(ellipse 75% 70% at 55% 50%, #000 30%, transparent 95%);
+}
+.hero-mesh-back canvas {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+}
+.mesh-faint { filter: blur(1.5px); }
+
+/* ── Hero entrance animations (staggered fade-up) ──────────────────────── */
+@keyframes heroFadeUp {
+  from { opacity: 0; transform: translateY(24px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.hero-anim {
+  animation: heroFadeUp 620ms ease both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-anim { animation: none; }
+  .pill-pulse { animation: none !important; }
+}
+
+/* Shimmer on the full stop of CLOUDSHIELD. */
+@keyframes dotShimmer {
+  0%   { color: var(--cs-accent); text-shadow: 0 0 6px rgba(56,189,248,0.4); }
+  50%  { color: var(--cs-amber); text-shadow: 0 0 16px rgba(245,158,11,0.7); }
+  100% { color: var(--cs-accent); text-shadow: 0 0 6px rgba(56,189,248,0.4); }
+}
+.hero-dot {
+  display: inline;
+  animation: dotShimmer 3.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) { .hero-dot { animation: none; } }
+
+/* Soft pulse glow on the hero Get started button */
+@keyframes pillGlow {
+  0%, 100% { box-shadow: 0 0 8px rgba(56,189,248,0.3); }
+  50%      { box-shadow: 0 0 20px rgba(56,189,248,0.55); }
+}
+.pill-pulse { animation: pillGlow 2.6s ease-in-out infinite; }
+
+/* ── Route transition (wipe + exit) ───────────────────────────────────── */
+.route-wipe {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background: linear-gradient(135deg, #0b1120 0%, #38bdf8 50%, #a78bfa 100%);
+  opacity: 0;
+  transform: translateX(-100%);
+  transition: transform 380ms cubic-bezier(0.4, 0, 0.2, 1), opacity 380ms ease;
+}
+.route-wipe.wipe-active {
+  opacity: 0.85;
+  transform: translateX(0);
+}
+
+@keyframes pageExit {
+  to { opacity: 0.35; transform: scale(0.97); }
+}
+.page-exiting > #root, .page-exiting .landing, .page-exiting .app {
+  animation: pageExit 380ms ease forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-wipe, .page-exiting > #root, .page-exiting .landing, .page-exiting .app { animation: none; transition: none; }
+}
 
 .scroll-indicator {
   position: absolute;

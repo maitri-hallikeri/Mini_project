@@ -6,6 +6,7 @@ import {
 import {
   Activity, FileText, TrendingUp, Search, Ban, ServerCog, BarChart3
 } from 'lucide-react'
+import { goTo } from './router.js'
 import './App.css'
 
 // ─── constants ───────────────────────────────────────────────────────────────
@@ -238,16 +239,16 @@ export default function Dashboard() {
     : sysStatus === 'NORMAL' ? 'status-normal' : ''
 
   return (
-    <div className={`app ${presenter ? 'presenter-mode' : ''}`}>
+    <div className={`app dashboard-enter ${presenter ? 'presenter-mode' : ''}`}>
       {/* ── header ── */}
       <header className="navbar">
         <div className="nav-left">
-          <a
-            href="#/"
+          <button
             className="logo"
-            style={{ textDecoration: 'none' }}
+            style={{ textDecoration: 'none', background: 'none', border: 'none', cursor: 'pointer', font: 'inherit' }}
+            onClick={() => goTo('#/')}
             title="Back to home"
-          >CLOUDSHIELD</a>
+          >CLOUDSHIELD</button>
         </div>
         <div className="header-controls">
           <span className={`conn-dot ${unreachable ? 'conn-bad' : 'conn-ok'}`}

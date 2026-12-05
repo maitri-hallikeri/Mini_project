@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { navigate } from './router.js'
+import { goTo } from './router.js'
+import MeshNetwork from './MeshNetwork.jsx'
 import './landing.css'
 
 // ─── Team placeholder — edit these ───────────────────────────────────────────
@@ -105,7 +106,7 @@ export default function Landing() {
               <button key={id} onClick={() => goSection(id)}>{label}</button>
             ))}
           </div>
-          <button className="pill pill-filled" onClick={() => navigate('#/dashboard')}>
+          <button className="pill pill-filled" onClick={() => goTo('#/dashboard')}>
             Get started
           </button>
           <button
@@ -121,22 +122,28 @@ export default function Landing() {
             {navLinks.map(([label, id]) => (
               <button key={id} onClick={() => goSection(id)}>{label}</button>
             ))}
-            <button className="pill pill-filled" onClick={() => navigate('#/dashboard')}>Get started</button>
+            <button className="pill pill-filled" onClick={() => goTo('#/dashboard')}>Get started</button>
           </div>
         )}
       </nav>
 
       {/* ── Hero ── */}
       <div className="hero">
+        {/* faint mesh behind the whole hero */}
+        <div className="hero-mesh-back" aria-hidden="true">
+          <MeshNetwork density={0.5} className="mesh-faint" />
+        </div>
         <div className="hero-left">
-          <h1 className="hero-title">CLOUDSHIELD.</h1>
-          <p className="hero-tagline">Detect. Protect. Recover.</p>
-          <p className="hero-support">
+          <h1 className="hero-title hero-anim" style={{ animationDelay: '80ms' }}>
+            CLOUDSHIELD<span className="hero-dot">.</span>
+          </h1>
+          <p className="hero-tagline hero-anim" style={{ animationDelay: '200ms' }}>Detect. Protect. Recover.</p>
+          <p className="hero-support hero-anim" style={{ animationDelay: '320ms' }}>
             Automated DDoS defence for cloud-hosted services: detect suspicious traffic,
             mitigate it in real time, and recover failed replicas.
           </p>
-          <div className="hero-buttons">
-            <button className="pill pill-filled pill-lg" onClick={() => navigate('#/dashboard')}>
+          <div className="hero-buttons hero-anim" style={{ animationDelay: '440ms' }}>
+            <button className="pill pill-filled pill-lg pill-pulse" onClick={() => goTo('#/dashboard')}>
               Get started
             </button>
             <button className="pill pill-outline pill-lg" onClick={() => scrollTo('how-it-works')}>
@@ -144,7 +151,9 @@ export default function Landing() {
             </button>
           </div>
         </div>
-        <div id="hero-visual" className="hero-right" />
+        <div id="hero-visual" className="hero-right">
+          <MeshNetwork density={1} />
+        </div>
         <div className="scroll-indicator" onClick={() => scrollTo('about')}>
           <span className="scroll-arrow">▾</span>
         </div>

@@ -330,6 +330,16 @@ code { font-size: 12px; background: var(--cs-bg); padding: 2px 6px; border-radiu
 .metric-label { font-size: 11px; color: var(--cs-dim); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .4px; }
 .metric-val   { font-size: 20px; font-weight: 700; color: var(--cs-text); white-space: nowrap; }
 
+/* ── Dashboard entrance (fade + slide on mount) ─────────────────────────── */
+@keyframes dashboardIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.dashboard-enter {
+  animation: dashboardIn 420ms ease both;
+}
+@media (prefers-reduced-motion: reduce) { .dashboard-enter { animation: none; } }
+
 /* ── Helpers ──────────────────────────────────────────────────────────────── */
 .dim { color: var(--cs-dim); }
 .panel-title-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
