@@ -7,6 +7,8 @@ import {
   Activity, FileText, TrendingUp, Search, Ban, ServerCog, BarChart3
 } from 'lucide-react'
 import { goTo } from './router.js'
+import TopologyMap from './TopologyMap.jsx'
+import StoryFeed from './StoryFeed.jsx'
 import './App.css'
 
 // ─── constants ───────────────────────────────────────────────────────────────
@@ -296,8 +298,39 @@ export default function Dashboard() {
           </div>
         ) : (
           <>
+            {/* ── live topology + story feed ── */}
+            <div className="top-row panel-enter" style={{ '--stagger': 0 }}>
+              <div className="panel topology-panel">
+                <h2>
+                  <span className="section-icon" style={{ color: 'var(--cs-accent)' }}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/>
+                      <circle cx="19" cy="19" r="3"/><line x1="12" y1="8" x2="5" y2="16"/>
+                      <line x1="12" y1="8" x2="19" y2="16"/>
+                    </svg>
+                  </span>{' '}
+                  Live Topology
+                </h2>
+                <div className="topology-svg-wrap">
+                  <TopologyMap
+                    risk={data.risk}
+                    replicas={data.replicas || []}
+                    mitigations={data.mitigations || []}
+                    traffic={data.traffic?.length ? [data.traffic[data.traffic.length - 1]] : []}
+                  />
+                </div>
+              </div>
+              <StoryFeed
+                riskHistory={data.riskHistory || []}
+                incidents={data.incidents || []}
+                mitigations={data.mitigations || []}
+                replicaEvents={data.replicaEvents || []}
+              />
+            </div>
+
             {/* ── status strip ── */}
-            <section className="overview-cards panel-enter" style={{ '--stagger': 0 }}>
+            <section className="overview-cards panel-enter" style={{ '--stagger': 1 }}>
               <div className="card">
                 <h3>System Status</h3>
                 <h2 className={`card-big ${statusClass}`}>{sysStatus}</h2>
@@ -332,31 +365,31 @@ export default function Dashboard() {
             {/* ── two-column main area ── */}
             <div className="main-grid">
               <div className="col-left">
-                <div className="panel-enter" style={{ '--stagger': 1 }}>
+                <div className="panel-enter" style={{ '--stagger': 3 }}>
                   <TrafficChart windows={data.traffic || []} mitigations={data.mitigations || []} animate={animateChart} />
                 </div>
-                <div className="panel-enter" style={{ '--stagger': 2 }}>
+                <div className="panel-enter" style={{ '--stagger': 4 }}>
                   <RiskTimeline history={data.riskHistory || []} animate={animateChart} />
                 </div>
-                <div className="panel-enter" style={{ '--stagger': 3 }}>
+                <div className="panel-enter" style={{ '--stagger': 5 }}>
                   <EvidencePanel risk={data.risk} />
                 </div>
               </div>
               <div className="col-right">
-                <div className="panel-enter" style={{ '--stagger': 4 }}>
+                <div className="panel-enter" style={{ '--stagger': 6 }}>
                   <IncidentPanel incidents={data.incidents || []} />
                 </div>
-                <div className="panel-enter" style={{ '--stagger': 5 }}>
+                <div className="panel-enter" style={{ '--stagger': 7 }}>
                   <MetricsCards metrics={data.metrics} />
                 </div>
-                <div className="panel-enter" style={{ '--stagger': 6 }}>
+                <div className="panel-enter" style={{ '--stagger': 8 }}>
                   <RecoveryPanel replicas={data.replicas || []} events={data.replicaEvents || []} />
                 </div>
               </div>
             </div>
 
             {/* ── full-width mitigations table ── */}
-            <div className="panel-enter" style={{ '--stagger': 7 }}>
+            <div className="panel-enter" style={{ '--stagger': 9 }}>
               <MitigationsTable mitigations={data.mitigations || []} />
             </div>
           </>
