@@ -36,3 +36,6 @@ build/
 
 # Nginx runtime log files
 infra/nginx/logs/*.log
+
+# Demo results
+results/
