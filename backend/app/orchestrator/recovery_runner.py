@@ -72,6 +72,8 @@ class RecoveryRunner:
         self._healthy_streak: dict[str, int] = {}
         # Replicas currently being restarted (manager fired restart_fn).
         self._restarting: set[str] = set()
+        # Time of the most recent completed health probe per replica (UTC aware).
+        self._last_check_times: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------ #
     # Public entry point
@@ -147,6 +149,7 @@ class RecoveryRunner:
 
     async def _handle_replica(self, snap: ReplicaHealth, protection_enabled: bool) -> None:
         rid = snap.replica_id
+        self._last_check_times[rid] = snap.last_checked  # always stamp, every probe
 
         if snap.healthy:
             self._failures[rid] = 0
@@ -275,6 +278,7 @@ class RecoveryRunner:
         self._failures.clear()
         self._healthy_streak.clear()
         self._restarting.clear()
+        self._last_check_times.clear()
 
     def current_status(self) -> list[dict]:
         """Return a status dict for each known replica (for the API)."""
@@ -292,5 +296,6 @@ class RecoveryRunner:
                 "replica_id": rid,
                 "status": status,
                 "consecutive_failures": self._failures.get(rid, 0),
+                "last_check": self._last_check_times.get(rid),
             })
         return result

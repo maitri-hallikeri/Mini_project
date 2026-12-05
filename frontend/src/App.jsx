@@ -10,23 +10,34 @@ const API = 'http://127.0.0.1:8000/api/v1'
 const POLL_MS = 2000
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
+
+/** Parse a timestamp string, treating strings without a timezone as UTC. */
+function parseUTC(t) {
+  if (!t) return null
+  const s = String(t)
+  // If it ends with Z or +HH:MM it already has timezone info; otherwise append Z.
+  return new Date(/Z$|[+-]\d{2}:\d{2}$/.test(s) ? s : s + 'Z')
+}
+
 const fmt = {
   level: (l) => l ?? '-',
   score: (s) => s != null ? s.toFixed(1) : '-',
   secs: (s) => s != null ? `${s.toFixed(1)} s` : '-',
   pct: (p) => p != null ? `${p.toFixed(1)} %` : '-',
   num: (n) => n != null ? String(n) : '-',
-  ts: (t) => t ? new Date(t).toLocaleTimeString() : '-',
+  ts: (t) => { const d = parseUTC(t); return d ? d.toLocaleTimeString() : '-' },
   relTime: (t) => {
-    if (!t) return ''
-    const diff = Math.round((Date.now() - new Date(t)) / 1000)
+    const d = parseUTC(t)
+    if (!d) return ''
+    const diff = Math.round((Date.now() - d.getTime()) / 1000)
     if (diff < 60) return `${diff}s ago`
     if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
     return `${Math.floor(diff / 3600)}h ago`
   },
   expiresIn: (t) => {
-    if (!t) return '-'
-    const diff = Math.round((new Date(t) - Date.now()) / 1000)
+    const d = parseUTC(t)
+    if (!d) return '-'
+    const diff = Math.round((d.getTime() - Date.now()) / 1000)
     if (diff <= 0) return 'expired'
     if (diff < 60) return `${diff}s`
     return `${Math.floor(diff / 60)}m ${diff % 60}s`
@@ -250,7 +261,13 @@ function StatusCard({ title, value, color }) {
 
 // ─── traffic chart ───────────────────────────────────────────────────────────
 function TrafficChart({ windows, mitigations }) {
-  const data = windows.map(w => ({
+  // Sort ascending by window_start so the chart reads left=oldest, right=newest.
+  const sorted = [...windows].sort((a, b) => {
+    const da = parseUTC(a.window_start), db = parseUTC(b.window_start)
+    if (!da || !db) return 0
+    return da.getTime() - db.getTime()
+  })
+  const data = sorted.map(w => ({
     t: fmt.ts(w.window_start),
     rps: w.requests_per_sec != null ? +w.requests_per_sec.toFixed(2) : 0,
     blocked: (w.status_4xx_rate != null && w.requests_per_sec != null)
@@ -261,7 +278,7 @@ function TrafficChart({ windows, mitigations }) {
   // Find the timestamp when the first ACTIVE mitigation was created
   const firstMit = mitigations
     .filter(m => m.status === 'ACTIVE' && m.created_at)
-    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))[0]
+    .sort((a, b) => (parseUTC(a.created_at)?.getTime() ?? 0) - (parseUTC(b.created_at)?.getTime() ?? 0))[0]
   const mitLabel = firstMit ? fmt.ts(firstMit.created_at) : null
 
   return (
@@ -441,11 +458,12 @@ function MitigationsTable({ mitigations }) {
 }
 
 function ExpiresIn({ ts }) {
-  const [label, setLabel] = useState(fmt.expiresIn(ts))
+  const calc = useCallback(() => fmt.expiresIn(ts), [ts])
+  const [label, setLabel] = useState(calc)
   useEffect(() => {
-    const id = setInterval(() => setLabel(fmt.expiresIn(ts)), 1000)
+    const id = setInterval(() => setLabel(calc()), 1000)
     return () => clearInterval(id)
-  }, [ts])
+  }, [calc])
   return <span>{label}</span>
 }
 
@@ -478,7 +496,7 @@ function RecoveryPanel({ replicas, events }) {
               <div className="replica-name">{r.replica_id}</div>
               <Badge label={r.status} color={statusColor(r.status)} />
               <div className="replica-meta">Failures: {r.consecutive_failures ?? 0}</div>
-              <div className="replica-meta">Last check: {fmt.ts(r.last_check)}</div>
+              <div className="replica-meta">Last check: {r.last_check ? fmt.relTime(r.last_check) : '—'}</div>
               {r.last_event && <div className="replica-meta">Last event: {r.last_event}</div>}
             </div>
           ))}
@@ -574,7 +592,7 @@ function MetricsCards({ metrics }) {
     { label: 'Incidents', value: metrics?.incident_count != null ? String(metrics.incident_count) : '-' },
     { label: 'Detection latency', value: fmt.secs(metrics?.detection_latency_s) },
     { label: 'Mitigation latency', value: fmt.secs(metrics?.mitigation_latency_s) },
-    { label: 'Recovery time', value: fmt.secs(metrics?.recovery_time_s) },
+    { label: 'Recovery (detect→rules restored)', value: fmt.secs(metrics?.recovery_time_s) },
     { label: 'Availability', value: fmt.pct(metrics?.availability_pct) },
     { label: 'Legit success rate', value: fmt.pct(metrics?.legit_success_rate_pct) },
   ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from app.models.replica_event import ReplicaEvent
@@ -30,10 +31,12 @@ class ReplicaEventRepository:
         self._db.commit()
         return row
 
-    def list(self, limit: int = 50, replica_id: str | None = None) -> list[ReplicaEvent]:
+    def list(self, limit: int = 50, replica_id: str | None = None, since: datetime | None = None) -> list[ReplicaEvent]:
         q = self._db.query(ReplicaEvent).order_by(ReplicaEvent.timestamp.desc())
         if replica_id is not None:
             q = q.filter(ReplicaEvent.replica_id == replica_id)
+        if since is not None:
+            q = q.filter(ReplicaEvent.timestamp > since)
         return q.limit(limit).all()
 
     def latest_per_replica(self) -> dict[str, ReplicaEvent]:

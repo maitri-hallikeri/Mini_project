@@ -200,6 +200,9 @@ def reset_demo(
         from app.models.incident import Incident as IncidentModel  # noqa: PLC0415
         db.query(IncidentModel).delete(synchronize_session=False)
         tables_cleared.append(IncidentModel.__tablename__)
+        from app.models.replica_event import ReplicaEvent as ReplicaEventModel  # noqa: PLC0415
+        db.query(ReplicaEventModel).delete(synchronize_session=False)
+        tables_cleared.append(ReplicaEventModel.__tablename__)
         db.commit()
 
     return ResetResponse(reset=True, rolled_back=rolled_back, tables_cleared=tables_cleared)

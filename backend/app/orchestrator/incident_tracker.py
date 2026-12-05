@@ -143,8 +143,9 @@ class IncidentTracker:
         inc = self._current
         inc.status = "CLOSED"
         inc.recovered_at = now
-        if inc.total_requests and inc.total_requests > 0:
-            inc.legit_success_rate = (inc.legit_ok or 0) / inc.total_requests
+        lt = inc.legit_total or 0
+        if lt > 0:
+            inc.legit_success_rate = (inc.legit_ok or 0) / lt
         self._save(inc)
         logger.info("Incident %s closed", inc.id)
         payload = self._to_payload(inc)
