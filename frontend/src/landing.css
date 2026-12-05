@@ -148,9 +148,29 @@
   max-width: 1280px;
   margin: 0 auto;
   padding: 100px 32px 60px;
-  position: relative;
+  position: relative;    /* anchor for the absolute canvas */
 }
-.hero-left { display: flex; flex-direction: column; gap: 18px; z-index: 1; }
+
+/* Full-hero mesh canvas: covers ~80% of hero, transparent edges & top-nav zone */
+.hero-mesh-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  /* Fade out at all edges; top ~12% stays transparent for the nav */
+  -webkit-mask-image:
+    linear-gradient(to bottom,  transparent 0%, transparent 12%, black 22%, black 88%, transparent 100%),
+    linear-gradient(to right,   transparent 4%, black 12%, black 92%, transparent 100%);
+  mask-image:
+    linear-gradient(to bottom,  transparent 0%, transparent 12%, black 22%, black 88%, transparent 100%),
+    linear-gradient(to right,   transparent 4%, black 12%, black 92%, transparent 100%);
+  -webkit-mask-composite: intersect;
+  mask-composite: intersect;
+}
+
+.hero-left { display: flex; flex-direction: column; gap: 18px; z-index: 1; position: relative; }
 .hero-title {
   font-size: clamp(48px, 7vw, 84px);
   font-weight: 800;
@@ -171,36 +191,13 @@
   line-height: 1.55;
 }
 .hero-buttons { display: flex; gap: 14px; margin-top: 10px; }
+
+/* Right column: kept for grid spacing, the mesh fills the whole hero */
 .hero-right {
   min-height: 400px;
   position: relative;
-  /* Radial gradient mask so the mesh bleeds softly, no hard edges */
-  -webkit-mask-image: radial-gradient(ellipse 90% 85% at 50% 45%, #000 55%, transparent 100%);
-  mask-image: radial-gradient(ellipse 90% 85% at 50% 45%, #000 55%, transparent 100%);
+  z-index: 1;
 }
-.hero-right canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-/* faint copy of the mesh behind the whole hero */
-.hero-mesh-back {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  opacity: 0.12;
-  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 55% 50%, #000 30%, transparent 95%);
-  mask-image: radial-gradient(ellipse 75% 70% at 55% 50%, #000 30%, transparent 95%);
-}
-.hero-mesh-back canvas {
-  width: 100%;
-  height: 100%;
-  position: absolute;
-  inset: 0;
-}
-.mesh-faint { filter: blur(1.5px); }
 
 /* ── Hero entrance animations (staggered fade-up) ──────────────────────── */
 @keyframes heroFadeUp {
@@ -215,14 +212,15 @@
   .pill-pulse { animation: none !important; }
 }
 
-/* Shimmer on the full stop of CLOUDSHIELD. */
+/* Crisp shimmer on the full stop of CLOUDSHIELD — accent→amber colour shift, no blur */
 @keyframes dotShimmer {
-  0%   { color: var(--cs-accent); text-shadow: 0 0 6px rgba(56,189,248,0.4); }
-  50%  { color: var(--cs-amber); text-shadow: 0 0 16px rgba(245,158,11,0.7); }
-  100% { color: var(--cs-accent); text-shadow: 0 0 6px rgba(56,189,248,0.4); }
+  0%   { color: var(--cs-accent); }
+  50%  { color: var(--cs-amber); }
+  100% { color: var(--cs-accent); }
 }
 .hero-dot {
   display: inline;
+  color: var(--cs-accent);
   animation: dotShimmer 3.2s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) { .hero-dot { animation: none; } }

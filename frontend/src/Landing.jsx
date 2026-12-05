@@ -129,10 +129,8 @@ export default function Landing() {
 
       {/* ── Hero ── */}
       <div className="hero">
-        {/* faint mesh behind the whole hero */}
-        <div className="hero-mesh-back" aria-hidden="true">
-          <MeshNetwork density={0.5} className="mesh-faint" />
-        </div>
+        {/* Full-hero mesh canvas, z-index 0 behind all content */}
+        <MeshNetwork />
         <div className="hero-left">
           <h1 className="hero-title hero-anim" style={{ animationDelay: '80ms' }}>
             CLOUDSHIELD<span className="hero-dot">.</span>
@@ -152,7 +150,7 @@ export default function Landing() {
           </div>
         </div>
         <div id="hero-visual" className="hero-right">
-          <MeshNetwork density={1} />
+          {/* hero-right column kept for layout grid balance; mesh now fills whole hero */}
         </div>
         <div className="scroll-indicator" onClick={() => scrollTo('about')}>
           <span className="scroll-arrow">▾</span>
