@@ -522,10 +522,22 @@ function IncidentPanel({ incidents }) {
   const open = incidents.find(i => i.status === 'OPEN')
   const closed = incidents.filter(i => i.status !== 'OPEN').slice(0, 5)
   const show = open || incidents[0]
+  const latestId = incidents[0]?.id
 
   return (
     <section className="panel">
-      <h2>Incident</h2>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+        <h2>Incident</h2>
+        {latestId && (
+          <a
+            href={`${API}/incidents/latest/report.pdf`}
+            download
+            style={{ fontSize: 12, color: '#38bdf8', textDecoration: 'none', border: '1px solid #38bdf844', borderRadius: 4, padding: '2px 8px' }}
+          >
+            Download PDF report
+          </a>
+        )}
+      </div>
       {!show ? (
         <div className="empty-state">No incidents recorded</div>
       ) : (
@@ -540,6 +552,11 @@ function IncidentPanel({ incidents }) {
                   <Badge label={inc.peak_risk_level} color={levelColor(inc.peak_risk_level)} />
                   <span>{fmt.ts(inc.started_at)}</span>
                   <span className="dim">{inc.scenario || '-'}</span>
+                  <a
+                    href={`${API}/incidents/${inc.id}/report.pdf`}
+                    download
+                    style={{ fontSize: 11, color: '#38bdf8', textDecoration: 'none', marginLeft: 4 }}
+                  >PDF</a>
                 </div>
               ))}
             </>

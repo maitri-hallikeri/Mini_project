@@ -18,6 +18,7 @@ from app.api.routers import (
     metrics,
     mitigations,
     replicas,
+    report,
     risk,
     traffic,
 )
@@ -28,6 +29,8 @@ api_router.include_router(health.router, prefix="/health", tags=["health"])
 api_router.include_router(traffic.router, prefix="/traffic", tags=["traffic"])
 api_router.include_router(risk.router, prefix="/risk", tags=["risk"])
 api_router.include_router(mitigations.router, prefix="/mitigations", tags=["mitigations"])
+# report router must be included BEFORE incidents so /incidents/latest/... is matched first
+api_router.include_router(report.router, prefix="/incidents", tags=["report"])
 api_router.include_router(incidents.router, prefix="/incidents", tags=["incidents"])
 api_router.include_router(replicas.router, prefix="/replicas", tags=["replicas"])
 api_router.include_router(metrics.router, prefix="/metrics", tags=["metrics"])
